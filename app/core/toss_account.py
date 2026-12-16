@@ -157,7 +157,8 @@ def get_account_holdings(force: bool = False) -> dict:
 
     accounts = _retry(toss_client.get_accounts)
     if not accounts:
-        raise RuntimeError("토스 계좌 조회에 실패했습니다(자격증명/IP 허용 목록을 확인하세요).")
+        detail = f" — 최근 오류: {toss_client.last_error}" if toss_client.last_error else ""
+        raise RuntimeError(f"토스 계좌 조회에 실패했습니다{detail}.")
     # TossLiveBroker와 같은 계좌(첫 번째)를 본다.
     account_seq = accounts[0]["accountSeq"]
 

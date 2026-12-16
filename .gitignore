@@ -17,3 +17,6 @@ __pycache__/
 
 # DB 파일 (선택사항)
 *.db
+# 토스 토큰 공유 캐시(프로세스끼리 나눠 씀, app/core/toss_client.py)
+.toss_token.json
+.toss_token.json.*.tmp

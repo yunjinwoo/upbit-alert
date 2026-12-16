@@ -466,6 +466,20 @@ def get_live_dashboard_summary() -> dict:
     }
 
 
+def get_screening_candidates_without_account() -> list:
+    """계좌 조회가 실패했을 때도 "🎯 매매 대상 종목" 표(1단계)는 보여주기 위한 대체 데이터.
+    이 표는 스크리닝 결과(DB)와 관심 등록 여부만 있으면 그릴 수 있는데, 예전엔 실거래 요약 전체가
+    실패하면 같이 "로딩 중..."에 멈춰서 관심 등록 자체를 못 했다. 보유 여부·손익은 알 수 없어 비워 둔다."""
+    watchlist_tickers = get_watchlist_tickers(BROKER, 'live')
+    candidates = get_stock_screening_candidates()
+    for cand in candidates:
+        cand['watchlist'] = cand['ticker'] in watchlist_tickers
+        cand['candidate_reason'] = 'breakout_1d' if cand.get('breakout_1d') else ('near_ma200+above_cloud' if cand.get('near_ma200') and cand.get('above_cloud') else 'momentum_confluence')
+        cand['already_held'] = False
+        cand['pnl_pct'] = None
+    return candidates
+
+
 def force_buy(ticker: str, broker=None) -> dict:
     """app/core/auto_trader.force_buy()와 동일 — 대시보드 "강제 매수" 버튼."""
     broker = broker or TossBroker()

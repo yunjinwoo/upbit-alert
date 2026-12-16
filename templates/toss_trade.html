@@ -524,7 +524,11 @@
         try {
             const res = await fetch('api/toss-trade/live-summary');
             const json = await res.json();
-            if (json.status !== 'success') throw new Error(json.message);
+            if (json.status !== 'success') {
+                // 계좌 조회가 실패해도 "🎯 매매 대상 종목" 표는 스크리닝 결과(DB)만으로 그린다.
+                if (Array.isArray(json.all_candidates)) renderTossLiveAllCandidates(json.all_candidates);
+                throw new Error(json.message);
+            }
 
             document.getElementById('liveCashText').textContent = `실제 KRW 현금: ${fmtKrw(json.cash_balance).replace(/<[^>]+>/g, '')}`;
 
@@ -555,6 +559,10 @@
             renderTossLiveAllCandidates(json.all_candidates || []);
         } catch (e) {
             body.innerHTML = `<tr class="loading-row"><td colspan="10" class="text-danger">오류: ${e.message}</td></tr>`;
+            const allBody = document.getElementById('liveAllCandidatesBody');
+            if (allBody && allBody.textContent.includes('로딩 중')) {
+                allBody.innerHTML = `<tr class="loading-row"><td colspan="8" class="text-danger">오류: ${e.message}</td></tr>`;
+            }
         }
     }
 
@@ -835,8 +843,8 @@
     }
 
     loadSharedSettings();
-    loadTossAccountHoldings();
-    loadTossLiveSummary();
+    // 토스 API를 한꺼번에 몰아 부르지 않도록 실거래 요약 → 계좌 보유현황 순서로 하나씩 부른다.
+    loadTossLiveSummary().finally(() => loadTossAccountHoldings());
 </script>
 </body>
 </html>

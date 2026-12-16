@@ -93,6 +93,7 @@ from app.core.toss_auto_trader import (
     run_trade_cycle as run_toss_trade_cycle,
     force_buy as toss_force_buy,
     get_live_dashboard_summary as get_toss_live_dashboard_summary,
+    get_screening_candidates_without_account as get_toss_screening_candidates_without_account,
 )
 from app.core.brokers.toss_live_broker import TossLiveBroker
 from app.core.toss_account import get_account_holdings as get_toss_account_holdings
@@ -1871,7 +1872,12 @@ def get_toss_live_summary_api():
         data = get_toss_live_dashboard_summary()
         return jsonify({'status': 'success', **data})
     except RuntimeError as e:
-        return jsonify({'status': 'error', 'message': str(e)}), 400
+        # 계좌 조회가 실패해도 "🎯 매매 대상 종목" 표는 DB만으로 그릴 수 있으니 같이 내려준다.
+        try:
+            fallback = get_toss_screening_candidates_without_account()
+        except Exception:
+            fallback = []
+        return jsonify({'status': 'error', 'message': str(e), 'all_candidates': fallback}), 400
     except Exception as e:
         return jsonify({'status': 'error', 'message': f'실거래 요약 조회 중 오류 발생: {str(e)}'}), 500
 
