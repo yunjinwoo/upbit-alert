@@ -196,6 +196,19 @@ def get_buying_power_all(account_seq: int) -> dict:
     }
 
 
+def get_exchange_rate(base: str = "USD", quote: str = "KRW") -> Optional[float]:
+    """환율 조회 (GET /api/v1/exchange-rate). 1 base = rate quote. 토스 문서상 1분마다 갱신되는
+    참고용 값이라 실제 환전·주문 환율과는 다를 수 있다 — 화면의 "원화 환산 합계"에만 쓴다. 실패 시 None."""
+    data = _get("/api/v1/exchange-rate", {"baseCurrency": base, "quoteCurrency": quote})
+    if not data:
+        return None
+    result = data.get("result") or {}
+    try:
+        return float(result["rate"])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 def get_holdings(account_seq: int) -> Optional[dict]:
     """보유 종목 조회 (GET /api/v1/holdings). 응답 원본(raw) 그대로 반환 — 필드 구조가 중첩돼 있어
     (marketValue/profitLoss 등이 객체) 파싱은 호출부(app/core/brokers/toss_live_broker.py)에서

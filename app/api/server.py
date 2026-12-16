@@ -95,6 +95,7 @@ from app.core.toss_auto_trader import (
     get_live_dashboard_summary as get_toss_live_dashboard_summary,
 )
 from app.core.brokers.toss_live_broker import TossLiveBroker
+from app.core.toss_account import get_account_holdings as get_toss_account_holdings
 from app.core.health import build_health
 from app.config import Config
 import json
@@ -1873,6 +1874,21 @@ def get_toss_live_summary_api():
         return jsonify({'status': 'error', 'message': str(e)}), 400
     except Exception as e:
         return jsonify({'status': 'error', 'message': f'실거래 요약 조회 중 오류 발생: {str(e)}'}), 500
+
+@app.route('/api/toss-trade/account-holdings', methods=['GET'])
+def get_toss_account_holdings_api():
+    """토스 계좌 보유현황(읽기 전용, 주문 없음) — 원화(KRW)·달러(USD) 현금과 보유 주식 전체를
+    통화별로 합산하고 원화 환산 합계를 같이 준다. 실거래 봇이 다루지 않는 미국 주식도 포함한다.
+    ?refresh=1 이면 20초 캐시를 건너뛴다. app/core/toss_account.py 참고."""
+    if not Config.TOSS_CLIENT_ID or not Config.TOSS_CLIENT_SECRET:
+        return jsonify({'status': 'error', 'message': '.env에 TOSS_CLIENT_ID/TOSS_CLIENT_SECRET이 설정되어 있지 않습니다.'}), 400
+    try:
+        data = get_toss_account_holdings(force=request.args.get('refresh') == '1')
+        return jsonify({'status': 'success', **data})
+    except RuntimeError as e:
+        return jsonify({'status': 'error', 'message': str(e)}), 502
+    except Exception as e:
+        return jsonify({'status': 'error', 'message': f'계좌 보유현황 조회 중 오류 발생: {str(e)}'}), 500
 
 @app.route('/api/toss-trade/live/toggle', methods=['POST'])
 def toggle_toss_live_trade_api():
