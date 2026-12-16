@@ -13,8 +13,6 @@
 from datetime import datetime, timedelta
 from typing import Callable, Optional
 
-import requests
-
 from app.config import Config
 from app.utils.logger import get_logger
 
@@ -56,12 +54,13 @@ def _headers(tr_id: str) -> Optional[dict]:
 
 def _fetch_domestic(code: str) -> tuple:
     """(현재값, 전일 대비 %) — 국내 업종 현재지수."""
+    from app.core import stock_monitor
     headers = _headers('FHPUP02100000')
     if headers is None:
         raise RuntimeError('KIS 토큰 없음')
-    res = requests.get(f'{Config.KIS_URL_BASE}/uapi/domestic-stock/v1/quotations/inquire-index-price',
-                       headers=headers, params={'FID_COND_MRKT_DIV_CODE': 'U', 'FID_INPUT_ISCD': code},
-                       timeout=TIMEOUT_SEC)
+    res = stock_monitor.kis_get(f'{Config.KIS_URL_BASE}/uapi/domestic-stock/v1/quotations/inquire-index-price',
+                                headers=headers, params={'FID_COND_MRKT_DIV_CODE': 'U', 'FID_INPUT_ISCD': code},
+                                timeout=TIMEOUT_SEC)
     data = res.json()
     if data.get('rt_cd') != '0':
         raise RuntimeError(data.get('msg1') or 'API 오류')
@@ -71,6 +70,7 @@ def _fetch_domestic(code: str) -> tuple:
 
 def _fetch_overseas(code: str) -> tuple:
     """(현재값, 전일 대비 %) — 해외 지수. 기간은 최근 1주일(휴장일이 껴도 직전 값이 나오게)."""
+    from app.core import stock_monitor
     headers = _headers('FHKST03030100')
     if headers is None:
         raise RuntimeError('KIS 토큰 없음')
@@ -82,8 +82,8 @@ def _fetch_overseas(code: str) -> tuple:
         'FID_INPUT_DATE_2': today.strftime('%Y%m%d'),
         'FID_PERIOD_DIV_CODE': 'D',
     }
-    res = requests.get(f'{Config.KIS_URL_BASE}/uapi/overseas-price/v1/quotations/inquire-daily-chartprice',
-                       headers=headers, params=params, timeout=TIMEOUT_SEC)
+    res = stock_monitor.kis_get(f'{Config.KIS_URL_BASE}/uapi/overseas-price/v1/quotations/inquire-daily-chartprice',
+                                headers=headers, params=params, timeout=TIMEOUT_SEC)
     data = res.json()
     if data.get('rt_cd') != '0':
         raise RuntimeError(data.get('msg1') or 'API 오류')

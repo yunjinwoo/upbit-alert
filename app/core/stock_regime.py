@@ -17,8 +17,6 @@
 from datetime import datetime
 from typing import Callable, Optional
 
-import requests
-
 from app.config import Config
 from app.core.market_regime import REGIMES, regime_text, advance_state, _point
 from app.utils.logger import get_logger
@@ -139,13 +137,14 @@ def format_stock_change_message(change: dict) -> str:
 
 def _fetch_index_now(code: str) -> dict:
     """업종 현재지수 — 현재값/등락률/상승·하락·보합 종목 수."""
+    from app.core import stock_monitor
     from app.core.stock_indices import _headers
     headers = _headers('FHPUP02100000')
     if headers is None:
         raise RuntimeError('KIS 토큰 없음')
-    res = requests.get(f'{Config.KIS_URL_BASE}/uapi/domestic-stock/v1/quotations/inquire-index-price',
-                       headers=headers, params={'FID_COND_MRKT_DIV_CODE': 'U', 'FID_INPUT_ISCD': code},
-                       timeout=TIMEOUT_SEC)
+    res = stock_monitor.kis_get(f'{Config.KIS_URL_BASE}/uapi/domestic-stock/v1/quotations/inquire-index-price',
+                                headers=headers, params={'FID_COND_MRKT_DIV_CODE': 'U', 'FID_INPUT_ISCD': code},
+                                timeout=TIMEOUT_SEC)
     data = res.json()
     if data.get('rt_cd') != '0':
         raise RuntimeError(data.get('msg1') or 'API 오류')

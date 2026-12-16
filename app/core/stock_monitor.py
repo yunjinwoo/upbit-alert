@@ -1,5 +1,6 @@
 import requests
 import json
+import threading
 import time
 from datetime import datetime
 from dataclasses import asdict
@@ -27,6 +28,12 @@ def get_access_token():
         ACCESS_TOKEN = db_token
         return ACCESS_TOKEN
 
+    return _issue_access_token()
+
+
+def _issue_access_token():
+    """KIS 에 새 토큰을 요청해 전역 변수와 DB 에 저장한다. 실패하면 None."""
+    global ACCESS_TOKEN
     logger.info("📡 새로운 토큰 발급을 시도합니다...")
     url = f"{Config.KIS_URL_BASE}/oauth2/tokenP"
     headers = {"content-type": "application/json"}
@@ -37,7 +44,7 @@ def get_access_token():
     }
     
     try:
-        res = requests.post(url, headers=headers, data=json.dumps(body))
+        res = requests.post(url, headers=headers, data=json.dumps(body), timeout=10)
         if res.status_code == 200:
             ACCESS_TOKEN = res.json().get("access_token")
             save_api_token('KIS', ACCESS_TOKEN)
@@ -49,6 +56,59 @@ def get_access_token():
     except Exception as e:
         logger.error(f"❌ 토큰 요청 중 에러: {e}")
         return None
+
+
+# 토큰을 새로 받아야 풀리는 KIS 오류 코드 — EGW00121: 유효하지 않은 token, EGW00123: 기간이 만료된 token
+TOKEN_ERROR_CODES = ('EGW00121', 'EGW00123')
+TOKEN_REISSUE_INTERVAL_SEC = 60  # KIS 는 토큰 발급을 1분에 1회로 제한한다
+_token_lock = threading.Lock()
+_last_reissue_at = None  # 마지막 재발급 시도 시각(time.monotonic)
+
+
+def _is_token_error(res) -> bool:
+    """토큰 만료/무효 응답인지. KIS 는 만료를 401 이 아니라 500 + msg_cd=EGW00123 으로 주기도 해서
+    상태 코드만 보면 놓친다(2026-12-08~16 상승률 순위 수집이 통째로 빠진 원인)."""
+    if res.status_code == 401:
+        return True
+    try:
+        data = res.json()
+    except ValueError:
+        return False
+    return isinstance(data, dict) and data.get('msg_cd') in TOKEN_ERROR_CODES
+
+
+def renew_access_token(bad_token):
+    """거절당한 bad_token 을 대신할 토큰을 구한다. 못 구하면 None.
+    get_access_token() 은 DB 의 발급일이 오늘이면 만료된 토큰도 그대로 돌려주므로 재발급엔 쓸 수 없다.
+    다른 스레드·프로세스가 먼저 받아 둔 토큰이 있으면 그걸 쓰고, 없을 때만 새로 발급한다."""
+    global ACCESS_TOKEN, _last_reissue_at
+    with _token_lock:
+        if ACCESS_TOKEN and ACCESS_TOKEN != bad_token:
+            return ACCESS_TOKEN
+        db_token = get_api_token('KIS')
+        if db_token and db_token != bad_token:
+            ACCESS_TOKEN = db_token
+            return ACCESS_TOKEN
+        now = time.monotonic()
+        if _last_reissue_at is not None and now - _last_reissue_at < TOKEN_REISSUE_INTERVAL_SEC:
+            return None
+        _last_reissue_at = now
+        token = _issue_access_token()
+        return token if token and token != bad_token else None
+
+
+def kis_get(url, headers, params=None, timeout=10):
+    """KIS 시세 조회 공용 GET — 토큰이 만료됐으면 새 토큰으로 한 번만 다시 부른다.
+    KIS 조회는 requests.get 대신 모두 이 함수를 거친다(호출부마다 만료 처리를 따로 두면 빠지는 곳이 생긴다).
+    토큰을 못 구하면 원래 응답을 그대로 돌려줘 호출부가 평소처럼 오류를 기록하게 한다."""
+    res = requests.get(url, headers=headers, params=params, timeout=timeout)
+    if not _is_token_error(res):
+        return res
+    logger.info("🔑 KIS 토큰이 만료되어 재발급을 시도합니다.")
+    token = renew_access_token(headers['authorization'].removeprefix('Bearer '))
+    if token is None:
+        return res
+    return requests.get(url, headers={**headers, 'authorization': f'Bearer {token}'}, params=params, timeout=timeout)
 
 # 코스피/코스닥 지수 + 세부 업종 코드 (KIS 국내업종 구분별전체시세 FHPUP02140000 조회로 확인한 실제 코드)
 SECTOR_NAMES = {
@@ -103,7 +163,7 @@ def fetch_sector_index_daily(iscd="0001", base_date=None):
     sector_name = SECTOR_NAMES.get(iscd, iscd)
 
     try:
-        res = requests.get(url, headers=headers, params=params)
+        res = kis_get(url, headers=headers, params=params)
         data = res.json()
         if data.get("rt_cd") != "0":
             logger.error(f"❌ 업종지수 API 오류: {data.get('msg1')}")
@@ -156,7 +216,7 @@ def fetch_sector_stocks(iscd):
     sector_name = SECTOR_NAMES.get(iscd, iscd)
 
     try:
-        res = requests.get(url, headers=headers, params=params)
+        res = kis_get(url, headers=headers, params=params)
         data = res.json()
         if data.get("rt_cd") != "0":
             logger.error(f"❌ 업종 소속 종목 API 오류: {data.get('msg1')}")
@@ -207,7 +267,7 @@ def fetch_multi_stock_price(codes):
             params[f"FID_COND_MRKT_DIV_CODE_{idx}"] = "J"
             params[f"FID_INPUT_ISCD_{idx}"] = code
         try:
-            res = requests.get(url, headers=headers, params=params)
+            res = kis_get(url, headers=headers, params=params)
             data = res.json()
             if data.get("rt_cd") != "0":
                 logger.error(f"❌ 멀티종목 현재가 조회 오류: {data.get('msg1')}")
@@ -263,7 +323,7 @@ def fetch_market_cap_ranking(mrkt_div_code="J", input_iscd="0000", div_cls_code=
                 full_headers = header_obj.to_dict()
                 full_params = asdict(param_obj)
 
-                res = requests.get(url, headers=full_headers, params=full_params, timeout=10)
+                res = kis_get(url, headers=full_headers, params=full_params, timeout=10)
                 raw_json = res.json() # 응답을 먼저 JSON으로 파싱
 
                 # KIS 시가총액 API의 원본 응답을 상세히 로깅
@@ -285,9 +345,6 @@ def fetch_market_cap_ranking(mrkt_div_code="J", input_iscd="0000", div_cls_code=
                         has_more = res.headers.get("tr_cont", "") == "M"
                         page_ok = True
                         break
-                elif res.status_code == 401:
-                    logger.info("🔑 토큰 만료! 재발급을 시도합니다.")
-                    get_access_token()
                 else:
                     logger.error(f"❌ 실패 (시가총액)! {res.status_code} - {res.text}")
             except Exception as e:
@@ -354,7 +411,7 @@ def get_stock_ranking():
         full_headers = header_obj.to_dict()
         full_params = asdict(param_obj)
 
-        res = requests.get(url, headers=full_headers, params=full_params)
+        res = kis_get(url, headers=full_headers, params=full_params)
 
         if res.status_code != 200:
             logger.error(f"Response Status: {res.status_code}")
@@ -372,10 +429,6 @@ def get_stock_ranking():
                 return []
             logger.info(f"✅ 성공 ({len(response_obj.output)}건 파싱 완료)")
             return response_obj.output
-        elif res.status_code == 401:
-            logger.info("🔑 토큰 만료! 재발급을 시도합니다.")
-            get_access_token()
-            return []
         else:
             logger.error(f"❌ 실패! {res.status_code} - {res.text}")
             return []
@@ -404,7 +457,7 @@ def fetch_ranking_preview(api_path: str, tr_id: str, params: dict, max_retries=2
             custtype="P"
         )
         try:
-            res = requests.get(url, headers=header_obj.to_dict(), params=params, timeout=10)
+            res = kis_get(url, headers=header_obj.to_dict(), params=params, timeout=10)
             raw_json = res.json()
 
             if res.status_code == 200:
@@ -414,9 +467,6 @@ def fetch_ranking_preview(api_path: str, tr_id: str, params: dict, max_retries=2
                 # 응답 배열 키는 API마다 다름 (output / output1 / output2)
                 output = raw_json.get("output") or raw_json.get("output1") or raw_json.get("output2") or []
                 return {"output": output}
-            elif res.status_code == 401:
-                logger.info("🔑 토큰 만료! 재발급을 시도합니다.")
-                get_access_token()
             else:
                 logger.error(f"❌ 순위분석 미리보기 실패 ({tr_id})! {res.status_code} - {res.text}")
                 return {"error": f"{res.status_code} - {res.text[:200]}"}
@@ -445,6 +495,7 @@ def fetch_fluctuation_ranking(input_iscd="0000", rank_sort_cls_code="0", max_cou
 
     url = f"{Config.KIS_URL_BASE}/uapi/domestic-stock/v1/ranking/fluctuation"
     all_items = []
+    last_error = None  # 실패 사유 — 호출부가 실행 이력에 남긴다
     request_tr_cont = None  # 첫 페이지는 미지정, 이후 페이지는 "N"(연속조회)
     max_pages = -(-max_count // 30)  # ceil(max_count / 30)
 
@@ -470,23 +521,23 @@ def fetch_fluctuation_ranking(input_iscd="0000", rank_sort_cls_code="0", max_cou
                 'fid_div_cls_code': '0', 'fid_rsfl_rate1': '',
             }
             try:
-                res = requests.get(url, headers=header_obj.to_dict(), params=params, timeout=10)
+                res = kis_get(url, headers=header_obj.to_dict(), params=params, timeout=10)
                 raw_json = res.json()
 
                 if res.status_code == 200:
                     if raw_json.get('rt_cd') != '0':
-                        logger.error(f"❌ 등락률 순위 API 오류: {raw_json.get('msg1')}")
+                        last_error = raw_json.get('msg1')
+                        logger.error(f"❌ 등락률 순위 API 오류: {last_error}")
                     else:
                         all_items.extend(raw_json.get('output', []))
                         has_more = res.headers.get('tr_cont', '') == 'M'
                         page_ok = True
                         break
-                elif res.status_code == 401:
-                    logger.info("🔑 토큰 만료! 재발급을 시도합니다.")
-                    get_access_token()
                 else:
+                    last_error = f"{res.status_code} - {raw_json.get('msg1') or res.text[:200]}"
                     logger.error(f"❌ 등락률 순위 조회 실패! {res.status_code} - {res.text}")
             except Exception as e:
+                last_error = str(e)
                 logger.error(f"🔥 등락률 순위 조회 에러: {e}")
 
             if attempt < max_retries:
@@ -500,7 +551,7 @@ def fetch_fluctuation_ranking(input_iscd="0000", rank_sort_cls_code="0", max_cou
         time.sleep(1)
 
     if not all_items:
-        return {"error": "수신 데이터 없음"}
+        return {"error": last_error or "수신 데이터 없음"}
 
     # fid_input_iscd="0000"(전체시장) 조회 시 정렬이 뒤섞여 내려오는 버그는 등락률(prdy_ctrt) 기준
     # 정렬(0:상승율순/1:하락율순)에서만 확인됨 — 다른 정렬 기준(시가대비/변동율)은 필드 매핑이
@@ -550,12 +601,13 @@ def fetch_fluctuation_ranking_combined(rank_sort_cls_code="0", max_retries=2):
 
 def fetch_top_gainers(hour: int, max_retries=2):
     """상승률 순위(전체시장 = 코스피+코스닥 합산, 등락률 내림차순) 시간대별 스냅샷 수집 (일 4회: 9시10분/12시10분/15시10분/18시10분).
-    반환: 저장 성공 여부(bool)
+    반환: 저장 성공 시 True. 조회에 실패하면 사유를 담아 예외를 던진다 —
+    run_job_top_gainers 가 받아 실행 이력(job_run_log)에 남기고, 슬랙 요약에 그대로 나온다.
     """
     result = fetch_fluctuation_ranking_combined(rank_sort_cls_code="0", max_retries=max_retries)
     if 'error' in result:
         logger.error(f"❌ 상승률 순위 스냅샷 수집 실패 ({hour}시): {result['error']}")
-        return False
+        raise RuntimeError(result['error'])
 
     items = result['output']
     today_str = datetime.now().strftime('%Y-%m-%d')
@@ -588,7 +640,7 @@ def fetch_hts_top_view(max_retries=2):
             custtype="P"
         )
         try:
-            res = requests.get(url, headers=header_obj.to_dict(), params={}, timeout=10)
+            res = kis_get(url, headers=header_obj.to_dict(), params={}, timeout=10)
             raw_json = res.json()
 
             if res.status_code == 200:
@@ -597,9 +649,6 @@ def fetch_hts_top_view(max_retries=2):
                 else:
                     raw_items = raw_json.get("output1", [])
                     break
-            elif res.status_code == 401:
-                logger.info("🔑 토큰 만료! 재발급을 시도합니다.")
-                get_access_token()
             else:
                 logger.error(f"❌ HTS조회상위 실패! {res.status_code} - {res.text}")
         except Exception as e:
@@ -631,7 +680,7 @@ def fetch_hts_top_view(max_retries=2):
                 custtype="P"
             ).to_dict()
             price_params = {"FID_COND_MRKT_DIV_CODE": "J", "FID_INPUT_ISCD": code}
-            pres = requests.get(price_url, headers=price_headers, params=price_params, timeout=10)
+            pres = kis_get(price_url, headers=price_headers, params=price_params, timeout=10)
             pdata = pres.json()
             if pres.status_code == 200 and pdata.get("rt_cd") == "0":
                 out = pdata.get("output", {})
@@ -653,7 +702,7 @@ def fetch_hts_top_view(max_retries=2):
                 custtype="P"
             ).to_dict()
             info_params = {"PRDT_TYPE_CD": "300", "PDNO": code}
-            ires = requests.get(info_url, headers=info_headers, params=info_params, timeout=10)
+            ires = kis_get(info_url, headers=info_headers, params=info_params, timeout=10)
             idata = ires.json()
             if ires.status_code == 200 and idata.get("rt_cd") == "0":
                 name = idata.get("output", {}).get("prdt_abrv_name")
@@ -713,7 +762,7 @@ def fetch_top_interest_stock(max_retries=2):
             "fid_input_cnt_1": "1",
         }
         try:
-            res = requests.get(url, headers=header_obj.to_dict(), params=params, timeout=10)
+            res = kis_get(url, headers=header_obj.to_dict(), params=params, timeout=10)
             raw_json = res.json()
 
             if res.status_code == 200:
@@ -722,9 +771,6 @@ def fetch_top_interest_stock(max_retries=2):
                 else:
                     raw_items = raw_json.get("output", [])
                     break
-            elif res.status_code == 401:
-                logger.info("🔑 토큰 만료! 재발급을 시도합니다.")
-                get_access_token()
             else:
                 logger.error(f"❌ 관심종목등록 상위 실패! {res.status_code} - {res.text}")
         except Exception as e:
@@ -776,7 +822,7 @@ def fetch_investor_trend(exch_div="J", mrkt_div="1"):
     }
 
     try:
-        res = requests.get(url, headers=header_obj.to_dict(), params=params)
+        res = kis_get(url, headers=header_obj.to_dict(), params=params)
         raw_json = res.json()
         logger.info(f"[투자자별 매매동향] Status: {res.status_code}, Response: {json.dumps(raw_json, ensure_ascii=False)[:500]}")
 
@@ -831,7 +877,7 @@ def fetch_stock_investor_daily(codes: list, date_str: str = None):
                 "FID_ETC_CLS_CODE": "1",
             }
 
-            res = requests.get(url, headers=headers, params=params, timeout=8)
+            res = kis_get(url, headers=headers, params=params, timeout=8)
             data = res.json()
 
             if data.get("rt_cd") != "0":
