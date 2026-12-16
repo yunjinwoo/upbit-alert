@@ -46,7 +46,10 @@ class TossLiveBroker(BrokerClient):
             raise RuntimeError(".env에 TOSS_CLIENT_ID/TOSS_CLIENT_SECRET이 설정되어 있지 않습니다.")
         accounts = toss_client.get_accounts()
         if not accounts:
-            raise RuntimeError("토스 계좌 조회에 실패했습니다(자격증명/IP 허용 목록을 확인하세요).")
+            # 원인이 자격증명/IP(403)인지, 토큰 충돌(401)·레이트리밋(429)인지 화면에서 바로 구분되도록
+            # 마지막 HTTP 상태를 같이 보여준다.
+            detail = f" — 최근 오류: {toss_client.last_error}" if toss_client.last_error else ""
+            raise RuntimeError(f"토스 계좌 조회에 실패했습니다{detail}. 403이면 자격증명/IP 허용 목록, 401·429면 잠시 후 새로고침.")
         # 계좌가 여러 개면(위탁/연금 등) 첫 번째를 쓴다 — 지금은 단일 계좌 사용을 가정.
         self._account_seq = accounts[0]["accountSeq"]
         self._account_no = accounts[0].get("accountNo")
