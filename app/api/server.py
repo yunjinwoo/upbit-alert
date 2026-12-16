@@ -72,7 +72,7 @@ from app.core.ai_report import generate_ai_report
 from app.core.stock_monitor import (
     fetch_market_cap_ranking, fetch_investor_trend, fetch_sector_index_daily, fetch_stock_investor_daily,
     fetch_ranking_preview, fetch_sector_stocks, fetch_multi_stock_price,
-    fetch_fluctuation_ranking, fetch_fluctuation_ranking_combined,
+    fetch_fluctuation_ranking, fetch_fluctuation_ranking_combined, fetch_big_movers,
     run_job_hts_top_view, run_job_investor_trend, run_job_sector_index,
     run_job_market_cap_and_signal_score, run_job_market_cap_morning_backup, run_job_remote_sync, run_job_top_interest,
     run_job_top_gainers, run_job_top_gainers_sync,
@@ -3252,6 +3252,23 @@ def top_gainers_api():
     return jsonify({
         'status': 'success', 'market': market, 'sort': sort,
         'count': len(output), 'data': output
+    })
+
+@app.route('/api/top-gainers/big-movers', methods=['GET'])
+def top_gainers_big_movers_api():
+    """전일 대비 min_rate%(기본 20) 이상 오른 종목·내린 종목 (코스피+코스닥 전체, 실시간 조회, DB 미저장)"""
+    try:
+        min_rate = float(request.args.get('min_rate', 20))
+    except ValueError:
+        min_rate = 20.0
+    min_rate = max(1.0, min(min_rate, 30.0))  # 국내 가격제한폭이 ±30%라 그 이상은 의미 없음
+    result = fetch_big_movers(min_rate=min_rate)
+    if 'error' in result:
+        return jsonify({'status': 'error', 'message': result['error']}), 500
+    return jsonify({
+        'status': 'success', 'min_rate': min_rate,
+        'up': result['up'], 'down': result['down'],
+        'truncated': result['truncated'], 'errors': result['errors'],
     })
 
 @app.route('/api/top-gainers/fetch', methods=['POST'])

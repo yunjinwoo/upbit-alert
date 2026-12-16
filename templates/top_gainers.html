@@ -22,6 +22,8 @@
         #gainersTable th, #gainersTable td { white-space: nowrap; padding-top: 0.4rem; padding-bottom: 0.4rem; }
         #gainersTable td:nth-child(2) { white-space: normal; }
         #gainersRangeTable { font-size: 0.8rem; }
+        .movers-table { font-size: 0.8rem; }
+        .movers-table th, .movers-table td { white-space: nowrap; }
         #gainersRangeTable th, #gainersRangeTable td { white-space: nowrap; padding-top: 0.4rem; padding-bottom: 0.4rem; }
         #gainersRangeTable td:nth-child(1) { white-space: normal; }
         #gainersRangeTable th:nth-child(1), #gainersRangeTable td:nth-child(1) { position: sticky; left: 0; background: #fff; z-index: 2; box-shadow: 2px 0 4px rgba(0,0,0,0.06); }
@@ -73,6 +75,10 @@
             <p class="small">같은 날짜에 <b>👀 HTS조회상위20종목</b> 또는 <b>⭐ 관심종목등록 상위</b>에도 함께 포착된 종목은 순위 배지 옆에 아이콘이 붙습니다. 상승률만으로는 못 거르는 "실제로 관심이 몰린" 종목을 구분하는 용도이며, 오른쪽 요약 열(👀HTS일수/⭐관심등록일수)로 구간 전체 빈도도 볼 수 있습니다.</p>
         </div>
         <div class="info-section">
+            <h6>🚀 급등·급락 탭</h6>
+            <p class="small">코스피+코스닥 <b>전체</b>에서 전일 대비 기준(기본 ±20%)을 넘게 오르거나 내린 종목을 양쪽으로 나눠 보여줍니다. 시총 상위로 좁히지 않습니다. 시장별 상승률순·하락률순 순위를 연속조회로 최대 100건씩 받아 거르고, 받아 온 끝까지 기준을 넘으면 "더 있을 수 있음"을 띄웁니다. 국내 가격제한폭이 ±30%라 기준은 1~30%만 받습니다.</p>
+        </div>
+        <div class="info-section">
             <h6>⚠️ 한계</h6>
             <div class="info-warn">KIS API가 1회 호출당 30건으로 하드캡되어 있고 연속조회(다음 페이지)도 지원하지 않습니다. "전체"는 코스피+코스닥을 각각 조회해 합쳐서 최대 60건까지 제공하고, 코스피/코스닥 단독 선택 시엔 최대 30건입니다.</div>
             <div class="info-warn">등락률(상승률순/하락률순) 기준 재정렬은 전체시장 조회 시 순서가 뒤섞이는 KIS API 버그를 보정한 것이며, 시가대비/변동률 기준은 API가 내려준 순서를 그대로 사용합니다.</div>
@@ -94,6 +100,7 @@
         <li class="nav-item"><a class="nav-link active" href="#" onclick="switchMode('live'); return false;" id="tabLive">실시간</a></li>
         <li class="nav-item"><a class="nav-link" href="#" onclick="switchMode('history'); return false;" id="tabHistory">이력 (9:10/12:10/15:10/18:10 저장)</a></li>
         <li class="nav-item"><a class="nav-link" href="#" onclick="switchMode('range'); return false;" id="tabRange">구간 추이</a></li>
+        <li class="nav-item"><a class="nav-link" href="#" onclick="switchMode('movers'); return false;" id="tabMovers">급등·급락 (±20%↑)</a></li>
     </ul>
 
     <div class="d-flex align-items-end gap-2 mb-3 flex-wrap">
@@ -140,6 +147,10 @@
             <label class="form-label mb-1 small">종목명</label>
             <input type="text" id="rangeNameSearch" class="form-control form-control-sm" placeholder="예: 삼성" style="width:110px" oninput="filterRangeByName()">
         </div>
+        <div class="movers-field" style="display:none">
+            <label class="form-label mb-1 small">기준 등락률(±%)</label>
+            <input type="number" id="moversMinRate" class="form-control form-control-sm" value="20" min="1" max="30" step="1" style="width:100px">
+        </div>
         <button class="btn btn-primary btn-sm" onclick="loadCurrent()">조회</button>
         <button class="btn btn-warning btn-sm text-dark history-field" style="display:none" onclick="fetchNow()">즉시 수집</button>
     </div>
@@ -172,6 +183,28 @@
             </table>
         </div>
     </div>
+
+    <div id="moversContainer" style="display:none">
+        <div id="moversNotice" class="small mb-2"></div>
+        <div class="row g-3">
+            <div class="col-lg-6">
+                <div class="table-container">
+                    <h6 class="up-rate mb-2" id="moversUpTitle">📈 상승</h6>
+                    <div class="table-scroll"><table class="table table-hover table-sm movers-table"><thead class="table-light"><tr>
+                        <th>#</th><th>종목명 (코드)</th><th>시장</th><th class="text-end">현재가</th><th class="text-end">등락률</th><th class="text-end">누적거래량</th>
+                    </tr></thead><tbody id="moversUpBody"></tbody></table></div>
+                </div>
+            </div>
+            <div class="col-lg-6">
+                <div class="table-container">
+                    <h6 class="down-rate mb-2" id="moversDownTitle">📉 하락</h6>
+                    <div class="table-scroll"><table class="table table-hover table-sm movers-table"><thead class="table-light"><tr>
+                        <th>#</th><th>종목명 (코드)</th><th>시장</th><th class="text-end">현재가</th><th class="text-end">등락률</th><th class="text-end">누적거래량</th>
+                    </tr></thead><tbody id="moversDownBody"></tbody></table></div>
+                </div>
+            </div>
+        </div>
+    </div>
 </div>
 
 <script src="https://code.jquery.com/jquery-3.7.0.min.js"></script>
@@ -188,10 +221,13 @@
         document.getElementById('tabLive').classList.toggle('active', mode === 'live');
         document.getElementById('tabHistory').classList.toggle('active', mode === 'history');
         document.getElementById('tabRange').classList.toggle('active', mode === 'range');
+        document.getElementById('tabMovers').classList.toggle('active', mode === 'movers');
         document.querySelectorAll('.live-field').forEach(el => el.style.display = mode === 'live' ? '' : 'none');
         document.querySelectorAll('.history-field').forEach(el => el.style.display = mode === 'history' ? '' : 'none');
         document.querySelectorAll('.range-field').forEach(el => el.style.display = mode === 'range' ? '' : 'none');
-        document.getElementById('gainersTableContainer').style.display = mode === 'range' ? 'none' : '';
+        document.querySelectorAll('.movers-field').forEach(el => el.style.display = mode === 'movers' ? '' : 'none');
+        document.getElementById('gainersTableContainer').style.display = (mode === 'range' || mode === 'movers') ? 'none' : '';
+        document.getElementById('moversContainer').style.display = mode === 'movers' ? '' : 'none';
         document.getElementById('gainersRangeContainer').style.display = mode === 'range' ? '' : 'none';
         loadCurrent();
     }
@@ -199,6 +235,7 @@
     function loadCurrent() {
         if (currentMode === 'live') loadLive();
         else if (currentMode === 'history') loadHistory();
+        else if (currentMode === 'movers') loadMovers();
         else loadRange();
     }
 
@@ -416,6 +453,63 @@
         }
     }
 
+    // ── 급등·급락: 코스피+코스닥 전체에서 전일 대비 ±기준% 넘는 종목 (실시간, DB 미저장) ──
+    function escapeHtml(v) {
+        return String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+
+    function renderMoverRows(rows) {
+        if (!rows.length) return '<tr><td colspan="6" class="text-muted text-center">해당 종목 없음</td></tr>';
+        return rows.map(r => {
+            const rate = parseFloat(r.prdy_ctrt || 0);
+            const rateClass = rate > 0 ? 'up-rate' : (rate < 0 ? 'down-rate' : '');
+            const code = escapeHtml(r.stck_shrn_iscd || '');
+            const name = escapeHtml(r.hts_kor_isnm || '(이름 없음)');
+            const price = r.stck_prpr ? parseInt(r.stck_prpr).toLocaleString() + '원' : '-';
+            const vol = r.acml_vol ? parseInt(r.acml_vol).toLocaleString() : '-';
+            return `
+                <tr>
+                    <td>${r.data_rank}</td>
+                    <td>
+                        <a href="https://stock.naver.com/domestic/stock/${code}/price" target="_blank" class="ticker-link">${name} <small class="text-muted">(${code})</small></a>
+                        <button class="memo-icon-btn" onclick='openStockMemo(${JSON.stringify(r.stck_shrn_iscd || "")}, ${JSON.stringify(r.hts_kor_isnm || "")})' title="메모">📝</button>
+                    </td>
+                    <td>${escapeHtml(r.market || '')}</td>
+                    <td class="text-end">${price}</td>
+                    <td class="text-end"><span class="${rateClass}">${rate > 0 ? '+' : ''}${rate}%</span></td>
+                    <td class="text-end">${vol}</td>
+                </tr>`;
+        }).join('');
+    }
+
+    async function loadMovers() {
+        const minRate = document.getElementById('moversMinRate').value || 20;
+        document.getElementById('update-timer').textContent = '조회 중... (시장·방향별 4번 조회라 몇 초 걸립니다)';
+        try {
+            const res = await fetch(`api/top-gainers/big-movers?min_rate=${encodeURIComponent(minRate)}`);
+            const result = await res.json();
+            if (result.status !== 'success') {
+                document.getElementById('update-timer').textContent = '조회 실패: ' + result.message;
+                return;
+            }
+            const r = result.min_rate;
+            document.getElementById('moversUpTitle').textContent = `📈 +${r}% 이상 상승 · ${result.up.length}종목`;
+            document.getElementById('moversDownTitle').textContent = `📉 -${r}% 이상 하락 · ${result.down.length}종목`;
+            document.getElementById('moversUpBody').innerHTML = renderMoverRows(result.up);
+            document.getElementById('moversDownBody').innerHTML = renderMoverRows(result.down);
+
+            const notes = [];
+            if (result.truncated.up) notes.push('상승 쪽은 받아 온 순위 끝까지 기준을 넘어서 더 있을 수 있습니다.');
+            if (result.truncated.down) notes.push('하락 쪽은 받아 온 순위 끝까지 기준을 넘어서 더 있을 수 있습니다.');
+            (result.errors || []).forEach(e => notes.push('일부 조회 실패 — ' + e));
+            document.getElementById('moversNotice').innerHTML = notes.map(n => `<div class="info-warn">${escapeHtml(n)}</div>`).join('');
+            document.getElementById('update-timer').textContent = `±${r}% · 상승 ${result.up.length} / 하락 ${result.down.length} · ${new Date().toLocaleTimeString()}`;
+        } catch (e) {
+            console.error(e);
+            document.getElementById('update-timer').textContent = '조회 중 오류 발생';
+        }
+    }
+
     async function fetchNow() {
         if (!confirm('KIS API를 호출하여 상승률 순위 스냅샷을 지금 수집하시겠습니까?\n(현재 시간대 데이터는 덮어씌워집니다)')) return;
 
@@ -455,7 +549,9 @@
         document.getElementById('rangeFrom').value = weekAgo.toISOString().slice(0, 10);
         document.getElementById('rangeTo').value = today.toISOString().slice(0, 10);
 
-        loadLive();
+        // /top-gainers?tab=movers 로 들어오면 급등·급락 탭을 바로 연다
+        if (new URLSearchParams(location.search).get('tab') === 'movers') switchMode('movers');
+        else loadLive();
     });
 </script>
 <script>

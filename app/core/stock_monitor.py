@@ -612,6 +612,62 @@ def fetch_fluctuation_ranking_combined(rank_sort_cls_code="0", max_retries=2):
     return {"output": merged}
 
 
+def filter_big_movers(items, min_rate, direction):
+    """등락률 순위 응답에서 |등락률| >= min_rate 인 종목만 남긴다 (direction: 'up' 또는 'down').
+    순위 응답은 등락률순으로 정렬돼 있으니, 받아 온 마지막 종목까지 기준을 넘으면
+    그 뒤에도 기준을 넘는 종목이 더 있을 수 있다 → truncated=True 로 알려서 화면에 "더 있을 수 있음"을 띄운다.
+    반환: (걸러진 목록 — 등락률 큰 순, truncated)
+    """
+    def rate(r):
+        try:
+            return float(r.get('prdy_ctrt', 0) or 0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    if direction == 'up':
+        hit = [r for r in items if rate(r) >= min_rate]
+        hit.sort(key=rate, reverse=True)
+    else:
+        hit = [r for r in items if rate(r) <= -min_rate]
+        hit.sort(key=rate)
+    truncated = bool(items) and len(hit) == len(items)
+    return hit, truncated
+
+
+def fetch_big_movers(min_rate=20.0, max_retries=2):
+    """전일 대비 min_rate% 이상 오른 종목과 min_rate% 이상 내린 종목을 실시간으로 뽑는다 (DB 저장 없음).
+    시총 상위 같은 유니버스로 좁히지 않고 코스피+코스닥 전체 등락률 순위에서 거른다 —
+    급등·급락은 대개 작은 종목에서 나와서 유니버스를 좁히면 대부분 빠진다.
+    "0000"(전체시장)은 30건 하드캡이라 시장별로 따로, 연속조회로 최대 100건까지 받아 거른다.
+    반환: {"up": [...], "down": [...], "truncated": {"up": bool, "down": bool}, "errors": [...]}
+          또는 4번 조회가 전부 실패하면 {"error": "..."}
+    """
+    out = {"up": [], "down": [], "truncated": {"up": False, "down": False}, "errors": []}
+    ok_count = 0
+    for direction, sort_code in (('up', '0'), ('down', '1')):
+        for label, iscd in (('코스피', '0001'), ('코스닥', '1001')):
+            result = fetch_fluctuation_ranking(input_iscd=iscd, rank_sort_cls_code=sort_code,
+                                               max_count=100, max_retries=max_retries)
+            if 'error' in result:
+                out['errors'].append(f"{label} {'상승' if direction == 'up' else '하락'}: {result['error']}")
+                continue
+            ok_count += 1
+            hit, truncated = filter_big_movers(result['output'], min_rate, direction)
+            for r in hit:
+                r['market'] = label
+            out[direction].extend(hit)
+            out['truncated'][direction] = out['truncated'][direction] or truncated
+
+    if ok_count == 0:
+        return {"error": " / ".join(out['errors']) or "수신 데이터 없음"}
+
+    for direction in ('up', 'down'):
+        out[direction].sort(key=lambda r: float(r.get('prdy_ctrt', 0) or 0), reverse=(direction == 'up'))
+        for i, r in enumerate(out[direction], start=1):
+            r['data_rank'] = str(i)
+    return out
+
+
 def fetch_top_gainers(hour: int, max_retries=2):
     """상승률 순위(전체시장 = 코스피+코스닥 합산, 등락률 내림차순) 시간대별 스냅샷 수집 (일 4회: 9시10분/12시10분/15시10분/18시10분).
     반환: 저장 성공 시 True. 조회에 실패하면 사유를 담아 예외를 던진다 —
