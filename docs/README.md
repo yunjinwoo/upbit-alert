@@ -15,6 +15,7 @@
 | [auto-trade-upbit-live.md](auto-trade-upbit-live.md) | ✅ 운영 중 | 업비트 실거래 — 화면(DB)에서 매매 대상/실행 on-off 제어, 2단계 승인 + 안전장치 |
 | [auto-trade-toss-paper.md](auto-trade-toss-paper.md) | ⏸️ 중단 (2026-08-22 실거래 전환) | 2단계 — 토스증권(국내주식) 모의매매 엔진. 코드는 남아있지만 배포 목록에서 제외 |
 | [auto-trade-toss-live.md](auto-trade-toss-live.md) | ✅ 운영 중 (2026-08-22~) | 토스증권 실거래 — 업비트 실거래와 동일 구조, 정수 주 단위·체결 폴링만 다름 |
+| [toss-account-holdings.md](toss-account-holdings.md) | ✅ 추가 (2026-12-16) | `/toss-trade` 상단 "💼 계좌 보유현황" — 원화·달러 현금/평가금액과 보유 주식 전체(미국 주식 포함), 읽기 전용 |
 | [auto-trade-recovery-dca.md](auto-trade-recovery-dca.md) | ✅ 구현 완료 · 기본 꺼짐 | 회복형 분할 물타기 — 깊은 하락에서 소액 분할매수 → 소폭 반등 익절 반복 + 하드캡(투입 상한 · 소액 손절 · 시간 하드스톱) |
 | [auto-trade-tight-stop.md](auto-trade-tight-stop.md) | ✅ 구현 완료 · 기본 꺼짐 | 짧은 손절 · 긴 수익 — 손실을 끊는 폭과 수익을 지키는 폭을 분리(전환 전 평단 대비 짧은 손절 → 전환 후 고점 대비 긴 트레일링, 물타기 없음) |
 | [auto-trade-fast-exit.md](auto-trade-fast-exit.md) | ✅ 구현 완료 · 기본 꺼짐 | 적극 손절 · 익절 코인 — 기존 규칙은 그대로 두고 지정한 코인만 평단 대비 좁은 선(기본 -3% / +5%)에서 먼저 즉시 매도 |

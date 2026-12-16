@@ -77,6 +77,12 @@
         .collapsible-header:hover { color: #1d4ed8; }
         .collapse-chevron { font-size: 0.78rem; color: #94a3b8; }
         .loading-row td { text-align: center; color: #94a3b8; padding: 24px; }
+        .acct-summary { display: flex; flex-wrap: wrap; gap: 10px; }
+        .acct-box { flex: 1 1 220px; border: 1px solid #e2e8f0; border-radius: 10px; padding: 10px 14px; font-size: 0.8rem; }
+        .acct-box-title { font-weight: 700; color: #1a1a2e; margin-bottom: 4px; }
+        .acct-box-total { font-size: 1.05rem; font-weight: 700; color: #1a1a2e; }
+        .acct-line { display: flex; justify-content: space-between; color: #475569; }
+        .acct-sub { color: #94a3b8; font-size: 0.7rem; }
     </style>
 </head>
 <body>
@@ -94,6 +100,45 @@
             <a href="{{ url_for('toss_trade_logs_view') }}" class="btn-search" style="text-decoration:none; display:inline-block" title="매매 판단/체결 이력(BUY/SELL/HOLD/SKIP 전부)을 별도 페이지에서 조회">
                 📜 매매 이력
             </a>
+        </div>
+    </div>
+
+    <div class="card-panel mb-3">
+        <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-2">
+            <div class="section-title mb-0">💼 계좌 보유현황 (원화 · 달러)</div>
+            <div class="d-flex align-items-center gap-2">
+                <span id="acctUpdatedAt" class="text-muted" style="font-size:0.74rem"></span>
+                <button class="btn-search" onclick="loadTossAccountHoldings(true)">🔄 새로고침</button>
+            </div>
+        </div>
+        <div id="acctSummary" class="acct-summary">
+            <div class="acct-box text-muted">로딩 중...</div>
+        </div>
+        <div class="table-wrap mt-2">
+            <table class="trade-table">
+                <thead>
+                    <tr>
+                        <th>종목</th>
+                        <th style="text-align:center">통화</th>
+                        <th>보유수량</th>
+                        <th>평단가</th>
+                        <th>현재가</th>
+                        <th>매입금액</th>
+                        <th>평가금액</th>
+                        <th>평가손익</th>
+                        <th>오늘 손익</th>
+                    </tr>
+                </thead>
+                <tbody id="acctHoldingsBody">
+                    <tr class="loading-row"><td colspan="9">로딩 중...</td></tr>
+                </tbody>
+            </table>
+        </div>
+        <div class="mt-2 text-muted" style="font-size:0.72rem">
+            * 토스 계좌 전체(국내·미국 주식, 원화·달러 현금)를 조회만 합니다 — 주문은 내지 않습니다.
+            현금은 "주문 가능 금액(cashBuyingPower)" 기준입니다.
+            <br>* 원화 환산 합계는 토스가 1분마다 갱신하는 참고 환율로 계산해서, 실제 환전 금액과 조금 다를 수 있습니다.
+            <br>* <span class="status-badge status-dca_pending">🤖 봇</span> 표시는 아래 실거래 봇이 관리 중인 종목입니다. 봇은 국내(원화) 종목만 매매합니다.
         </div>
     </div>
 
@@ -714,7 +759,83 @@
         }
     }
 
+    // ---- 💼 계좌 보유현황(원화·달러) ----
+    function fmtUsd(v) {
+        if (v === null || v === undefined) return '<span class="empty-val">—</span>';
+        const n = Number(v);
+        return isNaN(n) ? '<span class="empty-val">—</span>'
+            : '$' + n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    }
+    function fmtMoney(v, ccy) { return ccy === 'USD' ? fmtUsd(v) : fmtKrw(v); }
+    function fmtSigned(v, ccy) {
+        if (v === null || v === undefined) return '<span class="empty-val">—</span>';
+        const n = Number(v);
+        const cls = n > 0 ? 'pnl-pos' : (n < 0 ? 'pnl-neg' : '');
+        return `<span class="${cls}">${n > 0 ? '+' : ''}${fmtMoney(n, ccy)}</span>`;
+    }
+    function fmtSignedPct(v) {
+        if (v === null || v === undefined) return '';
+        const n = Number(v);
+        const cls = n > 0 ? 'pnl-pos' : (n < 0 ? 'pnl-neg' : '');
+        return `<span class="${cls}">${n > 0 ? '+' : ''}${n.toFixed(2)}%</span>`;
+    }
+    function escHtml(s) {
+        return String(s ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+    }
+
+    function acctCurrencyBox(title, b, ccy) {
+        return `<div class="acct-box">
+            <div class="acct-box-title">${title}</div>
+            <div class="acct-box-total">${fmtMoney(b.total, ccy)}</div>
+            <div class="acct-line"><span>현금(주문가능)</span><span>${fmtMoney(b.cash, ccy)}</span></div>
+            <div class="acct-line"><span>주식 평가 (${b.count}종목)</span><span>${fmtMoney(b.market_value, ccy)}</span></div>
+            <div class="acct-line"><span>평가손익</span><span>${fmtSigned(b.pnl, ccy)} ${fmtSignedPct(b.pnl_pct)}</span></div>
+        </div>`;
+    }
+
+    async function loadTossAccountHoldings(refresh = false) {
+        const summary = document.getElementById('acctSummary');
+        const body = document.getElementById('acctHoldingsBody');
+        try {
+            const res = await fetch('api/toss-trade/account-holdings' + (refresh ? '?refresh=1' : ''));
+            const json = await res.json();
+            if (json.status !== 'success') throw new Error(json.message);
+
+            const krw = json.by_currency.KRW, usd = json.by_currency.USD, t = json.total_krw;
+            const rateText = json.usd_krw ? `1$ = ${Number(json.usd_krw).toLocaleString(undefined, { maximumFractionDigits: 2 })}원` : '환율 조회 실패';
+            const totalBox = `<div class="acct-box" style="background:#f8fafc">
+                <div class="acct-box-title">원화 환산 합계</div>
+                <div class="acct-box-total">${t ? fmtKrw(t.total) : '<span class="empty-val">—</span>'}</div>
+                <div class="acct-line"><span>현금</span><span>${t ? fmtKrw(t.cash) : '—'}</span></div>
+                <div class="acct-line"><span>주식 평가</span><span>${t ? fmtKrw(t.market_value) : '—'}</span></div>
+                <div class="acct-line"><span>평가손익</span><span>${t ? fmtSigned(t.pnl, 'KRW') : '—'}</span></div>
+                <div class="acct-sub">${rateText}</div>
+            </div>`;
+            summary.innerHTML = acctCurrencyBox('🇰🇷 원화 (KRW)', krw, 'KRW') + acctCurrencyBox('🇺🇸 달러 (USD)', usd, 'USD') + totalBox;
+            document.getElementById('acctUpdatedAt').textContent = json.fetched_at ? `조회 ${json.fetched_at}` : '';
+
+            const items = json.items || [];
+            body.innerHTML = items.length ? items.map(i => `<tr>
+                    <td><b>${escHtml(i.name)}</b> <span class="text-muted" style="font-size:0.72rem">${escHtml(i.symbol)}</span>
+                        ${i.bot_managed ? '<span class="status-badge status-dca_pending">🤖 봇</span>' : ''}</td>
+                    <td style="text-align:center">${i.currency === 'USD' ? '🇺🇸 USD' : '🇰🇷 KRW'}</td>
+                    <td>${Number(i.qty).toLocaleString(undefined, { maximumFractionDigits: 6 })}주</td>
+                    <td>${fmtMoney(i.avg_price, i.currency)}</td>
+                    <td>${fmtMoney(i.last_price, i.currency)}</td>
+                    <td>${fmtMoney(i.purchase_amount, i.currency)}</td>
+                    <td>${fmtMoney(i.market_value, i.currency)}</td>
+                    <td>${fmtSigned(i.pnl, i.currency)} ${fmtSignedPct(i.pnl_pct)}</td>
+                    <td>${fmtSigned(i.daily_pnl, i.currency)}</td>
+                </tr>`).join('')
+                : '<tr class="loading-row"><td colspan="9">보유 중인 주식이 없습니다.</td></tr>';
+        } catch (e) {
+            summary.innerHTML = `<div class="acct-box text-danger">오류: ${escHtml(e.message)}</div>`;
+            body.innerHTML = `<tr class="loading-row"><td colspan="9" class="text-danger">오류: ${escHtml(e.message)}</td></tr>`;
+        }
+    }
+
     loadSharedSettings();
+    loadTossAccountHoldings();
     loadTossLiveSummary();
 </script>
 </body>
