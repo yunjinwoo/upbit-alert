@@ -40,8 +40,7 @@ def _to_float(v) -> Optional[float]:
 
 def _headers(tr_id: str) -> Optional[dict]:
     from app.core import stock_monitor
-    if stock_monitor.ACCESS_TOKEN is None:
-        stock_monitor.get_access_token()
+    stock_monitor.ensure_access_token()
     if stock_monitor.ACCESS_TOKEN is None:
         return None
     return {
@@ -54,15 +53,25 @@ def _headers(tr_id: str) -> Optional[dict]:
     }
 
 
+def _kis_get(url: str, tr_id: str, params: dict) -> dict:
+    """KIS GET. 토큰 만료(EGW00123 등) 응답이면 토큰을 바꿔 한 번만 다시 부른다."""
+    from app.core import stock_monitor
+    for attempt in range(2):
+        headers = _headers(tr_id)
+        if headers is None:
+            raise RuntimeError('KIS 토큰 없음')
+        res = requests.get(url, headers=headers, params=params, timeout=TIMEOUT_SEC)
+        if attempt == 0 and stock_monitor.is_token_expired(res):
+            stock_monitor.refresh_access_token()
+            continue
+        return res.json()
+    return res.json()
+
+
 def _fetch_domestic(code: str) -> tuple:
     """(현재값, 전일 대비 %) — 국내 업종 현재지수."""
-    headers = _headers('FHPUP02100000')
-    if headers is None:
-        raise RuntimeError('KIS 토큰 없음')
-    res = requests.get(f'{Config.KIS_URL_BASE}/uapi/domestic-stock/v1/quotations/inquire-index-price',
-                       headers=headers, params={'FID_COND_MRKT_DIV_CODE': 'U', 'FID_INPUT_ISCD': code},
-                       timeout=TIMEOUT_SEC)
-    data = res.json()
+    data = _kis_get(f'{Config.KIS_URL_BASE}/uapi/domestic-stock/v1/quotations/inquire-index-price',
+                    'FHPUP02100000', {'FID_COND_MRKT_DIV_CODE': 'U', 'FID_INPUT_ISCD': code})
     if data.get('rt_cd') != '0':
         raise RuntimeError(data.get('msg1') or 'API 오류')
     out = data.get('output') or {}
@@ -71,9 +80,6 @@ def _fetch_domestic(code: str) -> tuple:
 
 def _fetch_overseas(code: str) -> tuple:
     """(현재값, 전일 대비 %) — 해외 지수. 기간은 최근 1주일(휴장일이 껴도 직전 값이 나오게)."""
-    headers = _headers('FHKST03030100')
-    if headers is None:
-        raise RuntimeError('KIS 토큰 없음')
     today = datetime.now()
     params = {
         'FID_COND_MRKT_DIV_CODE': 'N',
@@ -82,9 +88,8 @@ def _fetch_overseas(code: str) -> tuple:
         'FID_INPUT_DATE_2': today.strftime('%Y%m%d'),
         'FID_PERIOD_DIV_CODE': 'D',
     }
-    res = requests.get(f'{Config.KIS_URL_BASE}/uapi/overseas-price/v1/quotations/inquire-daily-chartprice',
-                       headers=headers, params=params, timeout=TIMEOUT_SEC)
-    data = res.json()
+    data = _kis_get(f'{Config.KIS_URL_BASE}/uapi/overseas-price/v1/quotations/inquire-daily-chartprice',
+                    'FHKST03030100', params)
     if data.get('rt_cd') != '0':
         raise RuntimeError(data.get('msg1') or 'API 오류')
     out = data.get('output1') or {}

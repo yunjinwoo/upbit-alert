@@ -16,16 +16,35 @@ logger = get_logger()
 
 # 토큰 전역 변수
 ACCESS_TOKEN = None
+# 메모리의 ACCESS_TOKEN 을 언제(날짜) 받았는지. API 서버(main.py api)처럼 며칠씩 떠 있는 프로세스는
+# 예전엔 ACCESS_TOKEN 이 None 일 때만 토큰을 받아서, 첫날 받은 토큰을 24시간이 지나도 계속 썼다
+# (순위분석 미리보기 EGW00123 "기간이 만료된 token" 오류). 날짜가 바뀌면 다시 받도록 기록해 둔다.
+ACCESS_TOKEN_DATE = None
 
-def get_access_token():
-    """OAuth2 토큰 발급 (DB 조회 우선)"""
-    global ACCESS_TOKEN
-    
-    db_token = get_api_token('KIS')
-    if db_token:
-        logger.info("💾 DB에서 오늘 유효한 토큰을 불러왔습니다.")
-        ACCESS_TOKEN = db_token
-        return ACCESS_TOKEN
+# KIS 가 토큰 문제로 돌려주는 msg_cd. 만료 토큰은 401 이 아니라 HTTP 500 + EGW00123 으로 온다.
+#   EGW00123: 기간이 만료된 token 입니다. / EGW00121: 유효하지 않은 token 입니다.
+TOKEN_EXPIRED_CODES = ('EGW00123', 'EGW00121')
+
+
+def _today() -> str:
+    return datetime.now().strftime('%Y-%m-%d')
+
+
+def get_access_token(force_new: bool = False):
+    """OAuth2 토큰 발급 (DB 조회 우선).
+
+    force_new=True 면 DB 의 오늘 토큰을 건너뛰고 새로 발급한다 — DB 에 있는 토큰이 이미
+    만료(EGW00123)됐다고 KIS 가 알려준 경우에 쓴다. 그냥 다시 부르면 같은 만료 토큰을 또 읽는다.
+    """
+    global ACCESS_TOKEN, ACCESS_TOKEN_DATE
+
+    if not force_new:
+        db_token = get_api_token('KIS')
+        if db_token:
+            logger.info("💾 DB에서 오늘 유효한 토큰을 불러왔습니다.")
+            ACCESS_TOKEN = db_token
+            ACCESS_TOKEN_DATE = _today()
+            return ACCESS_TOKEN
 
     logger.info("📡 새로운 토큰 발급을 시도합니다...")
     url = f"{Config.KIS_URL_BASE}/oauth2/tokenP"
@@ -35,11 +54,12 @@ def get_access_token():
         "appkey": Config.KIS_APP_KEY,
         "appsecret": Config.KIS_APP_SECRET
     }
-    
+
     try:
-        res = requests.post(url, headers=headers, data=json.dumps(body))
+        res = requests.post(url, headers=headers, data=json.dumps(body), timeout=10)
         if res.status_code == 200:
             ACCESS_TOKEN = res.json().get("access_token")
+            ACCESS_TOKEN_DATE = _today()
             save_api_token('KIS', ACCESS_TOKEN)
             logger.info("✅ 새로운 토큰이 발급되어 DB에 저장되었습니다.")
             return ACCESS_TOKEN
@@ -49,6 +69,45 @@ def get_access_token():
     except Exception as e:
         logger.error(f"❌ 토큰 요청 중 에러: {e}")
         return None
+
+
+def ensure_access_token():
+    """메모리 토큰이 없거나 어제 받은 것이면 다시 받는다(DB 의 오늘 토큰 우선).
+
+    KIS 토큰 유효기간은 발급 후 24시간이라, 날짜가 바뀐 토큰을 계속 들고 있으면 언젠가 만료된다.
+    """
+    if ACCESS_TOKEN is None or ACCESS_TOKEN_DATE != _today():
+        get_access_token()
+    return ACCESS_TOKEN
+
+
+def is_token_expired(res) -> bool:
+    """KIS 응답이 '토큰 만료/무효' 인지. 401 이거나, 상태코드와 상관없이 msg_cd 가 EGW00123/EGW00121."""
+    if res.status_code == 401:
+        return True
+    try:
+        data = res.json()
+    except ValueError:
+        return False
+    return isinstance(data, dict) and data.get('msg_cd') in TOKEN_EXPIRED_CODES
+
+
+def refresh_access_token():
+    """만료 응답을 받은 뒤 토큰을 바꾼다.
+
+    다른 프로세스(수집 봇 등)가 이미 새 토큰을 DB 에 넣어 뒀으면 그걸 쓰고, DB 토큰이 지금 쓰던
+    것과 같으면(=그 토큰이 만료된 것) 새로 발급한다. KIS 발급은 1분에 1번 제한이 있어서
+    DB 를 먼저 보는 쪽이 프로세스끼리 발급이 겹치지 않는다.
+    """
+    global ACCESS_TOKEN, ACCESS_TOKEN_DATE
+    stale = ACCESS_TOKEN
+    db_token = get_api_token('KIS')
+    if db_token and db_token != stale:
+        logger.info("💾 DB에 다른 프로세스가 받은 새 토큰이 있어 그걸 씁니다.")
+        ACCESS_TOKEN = db_token
+        ACCESS_TOKEN_DATE = _today()
+        return ACCESS_TOKEN
+    return get_access_token(force_new=True)
 
 # 코스피/코스닥 지수 + 세부 업종 코드 (KIS 국내업종 구분별전체시세 FHPUP02140000 조회로 확인한 실제 코드)
 SECTOR_NAMES = {
@@ -75,8 +134,7 @@ SECTOR_NAMES = {
 
 def fetch_sector_index_daily(iscd="0001", base_date=None):
     """업종 일자별지수 조회 (FHPUP02120000) — output2 배열 반환"""
-    if ACCESS_TOKEN is None:
-        get_access_token()
+    ensure_access_token()
     if ACCESS_TOKEN is None:
         logger.error("❌ KIS API 토큰이 없어 업종지수 데이터를 가져올 수 없습니다.")
         return []
@@ -121,8 +179,7 @@ def fetch_sector_index_daily(iscd="0001", base_date=None):
 def fetch_sector_stocks(iscd):
     """업종 소속 종목 조회 (국내주식 등락률 순위 FHPST01700000 — 업종코드로 필터링) — 당일 스냅샷으로 DB 저장"""
     global ACCESS_TOKEN
-    if ACCESS_TOKEN is None:
-        get_access_token()
+    ensure_access_token()
     if ACCESS_TOKEN is None:
         logger.error("❌ KIS API 토큰이 없어 업종 소속 종목을 가져올 수 없습니다.")
         return []
@@ -182,8 +239,7 @@ def fetch_multi_stock_price(codes):
     실시간 조회 전용 — DB 미저장.
     """
     global ACCESS_TOKEN
-    if ACCESS_TOKEN is None:
-        get_access_token()
+    ensure_access_token()
     if ACCESS_TOKEN is None:
         logger.error("❌ KIS API 토큰이 없어 현재가를 가져올 수 없습니다.")
         return []
@@ -227,8 +283,7 @@ def fetch_market_cap_ranking(mrkt_div_code="J", input_iscd="0000", div_cls_code=
     반환: 저장 성공 여부(bool)
     """
     global ACCESS_TOKEN
-    if ACCESS_TOKEN is None:
-        get_access_token()
+    ensure_access_token()
     if ACCESS_TOKEN is None:
         logger.error("❌ KIS API 토큰이 없어 시가총액 데이터를 가져올 수 없습니다.")
         return False
@@ -285,9 +340,9 @@ def fetch_market_cap_ranking(mrkt_div_code="J", input_iscd="0000", div_cls_code=
                         has_more = res.headers.get("tr_cont", "") == "M"
                         page_ok = True
                         break
-                elif res.status_code == 401:
+                elif is_token_expired(res):
                     logger.info("🔑 토큰 만료! 재발급을 시도합니다.")
-                    get_access_token()
+                    refresh_access_token()
                 else:
                     logger.error(f"❌ 실패 (시가총액)! {res.status_code} - {res.text}")
             except Exception as e:
@@ -372,9 +427,9 @@ def get_stock_ranking():
                 return []
             logger.info(f"✅ 성공 ({len(response_obj.output)}건 파싱 완료)")
             return response_obj.output
-        elif res.status_code == 401:
+        elif is_token_expired(res):
             logger.info("🔑 토큰 만료! 재발급을 시도합니다.")
-            get_access_token()
+            refresh_access_token()
             return []
         else:
             logger.error(f"❌ 실패! {res.status_code} - {res.text}")
@@ -388,8 +443,7 @@ def fetch_ranking_preview(api_path: str, tr_id: str, params: dict, max_retries=2
     api_path: KIS_URL_BASE 이후 경로 (예: /uapi/domestic-stock/v1/ranking/volume-power)
     """
     global ACCESS_TOKEN
-    if ACCESS_TOKEN is None:
-        get_access_token()
+    ensure_access_token()
     if ACCESS_TOKEN is None:
         return {"error": "KIS API 토큰이 없습니다."}
 
@@ -407,16 +461,17 @@ def fetch_ranking_preview(api_path: str, tr_id: str, params: dict, max_retries=2
             res = requests.get(url, headers=header_obj.to_dict(), params=params, timeout=10)
             raw_json = res.json()
 
-            if res.status_code == 200:
+            if is_token_expired(res):
+                # 만료 토큰은 HTTP 500 + EGW00123 으로 온다 — 상태코드보다 먼저 본다.
+                logger.info("🔑 토큰 만료! 재발급을 시도합니다.")
+                refresh_access_token()
+            elif res.status_code == 200:
                 if raw_json.get("rt_cd") != "0":
                     logger.error(f"❌ 순위분석 미리보기 API 에러 ({tr_id}): {raw_json.get('msg1')}")
                     return {"error": raw_json.get("msg1", "알 수 없는 오류")}
                 # 응답 배열 키는 API마다 다름 (output / output1 / output2)
                 output = raw_json.get("output") or raw_json.get("output1") or raw_json.get("output2") or []
                 return {"output": output}
-            elif res.status_code == 401:
-                logger.info("🔑 토큰 만료! 재발급을 시도합니다.")
-                get_access_token()
             else:
                 logger.error(f"❌ 순위분석 미리보기 실패 ({tr_id})! {res.status_code} - {res.text}")
                 return {"error": f"{res.status_code} - {res.text[:200]}"}
@@ -438,8 +493,7 @@ def fetch_fluctuation_ranking(input_iscd="0000", rank_sort_cls_code="0", max_cou
     반환: {"output": [...]} 또는 {"error": "..."}
     """
     global ACCESS_TOKEN
-    if ACCESS_TOKEN is None:
-        get_access_token()
+    ensure_access_token()
     if ACCESS_TOKEN is None:
         return {"error": "KIS API 토큰이 없습니다."}
 
@@ -481,9 +535,9 @@ def fetch_fluctuation_ranking(input_iscd="0000", rank_sort_cls_code="0", max_cou
                         has_more = res.headers.get('tr_cont', '') == 'M'
                         page_ok = True
                         break
-                elif res.status_code == 401:
+                elif is_token_expired(res):
                     logger.info("🔑 토큰 만료! 재발급을 시도합니다.")
-                    get_access_token()
+                    refresh_access_token()
                 else:
                     logger.error(f"❌ 등락률 순위 조회 실패! {res.status_code} - {res.text}")
             except Exception as e:
@@ -570,8 +624,7 @@ def fetch_hts_top_view(max_retries=2):
     반환: 저장 성공 여부(bool)
     """
     global ACCESS_TOKEN
-    if ACCESS_TOKEN is None:
-        get_access_token()
+    ensure_access_token()
     if ACCESS_TOKEN is None:
         logger.error("❌ KIS API 토큰이 없어 HTS조회상위 데이터를 가져올 수 없습니다.")
         return False
@@ -597,9 +650,9 @@ def fetch_hts_top_view(max_retries=2):
                 else:
                     raw_items = raw_json.get("output1", [])
                     break
-            elif res.status_code == 401:
+            elif is_token_expired(res):
                 logger.info("🔑 토큰 만료! 재발급을 시도합니다.")
-                get_access_token()
+                refresh_access_token()
             else:
                 logger.error(f"❌ HTS조회상위 실패! {res.status_code} - {res.text}")
         except Exception as e:
@@ -682,8 +735,7 @@ def fetch_top_interest_stock(max_retries=2):
     반환: 저장 성공 여부(bool)
     """
     global ACCESS_TOKEN
-    if ACCESS_TOKEN is None:
-        get_access_token()
+    ensure_access_token()
     if ACCESS_TOKEN is None:
         logger.error("❌ KIS API 토큰이 없어 관심종목등록 상위 데이터를 가져올 수 없습니다.")
         return False
@@ -722,9 +774,9 @@ def fetch_top_interest_stock(max_retries=2):
                 else:
                     raw_items = raw_json.get("output", [])
                     break
-            elif res.status_code == 401:
+            elif is_token_expired(res):
                 logger.info("🔑 토큰 만료! 재발급을 시도합니다.")
-                get_access_token()
+                refresh_access_token()
             else:
                 logger.error(f"❌ 관심종목등록 상위 실패! {res.status_code} - {res.text}")
         except Exception as e:
@@ -755,8 +807,7 @@ def fetch_top_interest_stock(max_retries=2):
 
 def fetch_investor_trend(exch_div="J", mrkt_div="1"):
     """투자자별 프로그램 매매동향 조회"""
-    if ACCESS_TOKEN is None:
-        get_access_token()
+    ensure_access_token()
     if ACCESS_TOKEN is None:
         return {"error": "토큰 없음"}
 
@@ -798,8 +849,7 @@ def fetch_stock_investor_daily(codes: list, date_str: str = None):
     date_str: 'YYYYMMDD' 형식, 없으면 오늘
     반환: (saved_count, first_error_msg)
     """
-    if ACCESS_TOKEN is None:
-        get_access_token()
+    ensure_access_token()
     if ACCESS_TOKEN is None:
         msg = "KIS 토큰 없음 — 수집 중단"
         logger.error(msg)
