@@ -342,6 +342,23 @@ def get_dashboard_summary() -> dict:
     }
 
 
+def _known_stock_names(candidates: list) -> dict:
+    """종목코드 → 이름. 스크리닝 후보(DB)의 name 과, 계좌 보유현황 패널(app/core/toss_account.py)이
+    최근 받아 둔 holdings 의 name 을 합친다. 캐시만 보므로 토스 API를 새로 부르지 않는다."""
+    names = {}
+    try:
+        from app.core import toss_account
+        for item in (toss_account._cache.get("data") or {}).get("items") or []:
+            if item.get("symbol") and item.get("name"):
+                names[item["symbol"]] = item["name"]
+    except Exception:
+        pass
+    for c in candidates:
+        if c.get("name"):
+            names[c["ticker"]] = c["name"]
+    return names
+
+
 def get_live_dashboard_summary() -> dict:
     """app/core/auto_trader.get_live_dashboard_summary()와 동일 — /toss-trade 대시보드 "🔴 실거래"
     표용 읽기 전용 요약. 진짜 토스 계좌(TossLiveBroker)를 조회만 하고 매매 판단/주문 실행은
@@ -432,6 +449,9 @@ def get_live_dashboard_summary() -> dict:
             cand['next_action'] = cand['next_status'] = None
 
     candidate_tickers = {c['ticker'] for c in candidates}
+    # 스크리닝 후보에서 빠진 보유 종목도 코드 대신 이름이 보이도록 — 후보 목록 이름 + 계좌 보유현황
+    # 패널이 이미 받아 둔 holdings 이름(캐시, 추가 API 호출 없음)을 같이 쓴다.
+    name_by_ticker = _known_stock_names(all_candidates)
     extra_positions = []
     for ticker in in_scope_tickers:
         if ticker in candidate_tickers:
@@ -442,7 +462,7 @@ def get_live_dashboard_summary() -> dict:
         price = broker.get_current_price(ticker)
         preview = preview_by_ticker.get(ticker)
         extra_positions.append({
-            'ticker': ticker, 'qty': pos.qty, 'avg_buy_price': pos.avg_buy_price,
+            'ticker': ticker, 'name': name_by_ticker.get(ticker), 'qty': pos.qty, 'avg_buy_price': pos.avg_buy_price,
             'current_price': price, 'eval_amount': price * pos.qty if price else None,
             'pnl_pct': (price - pos.avg_buy_price) / pos.avg_buy_price * 100 if price and pos.avg_buy_price else None,
             'approved': ticker in approved_tickers,

@@ -471,7 +471,7 @@
         return `
             <tr>
                 <td style="text-align:center">${checkboxHtml}</td>
-                <td>${stockLink(ticker, ticker)}</td>
+                <td>${stockLink(ticker, row.name || ticker)}${row.name ? ` <span class="text-muted" style="font-size:0.72rem">${ticker}</span>` : ''}</td>
                 <td>${fmtKrw(row.current_price)}</td>
                 <td>${held ? fmtShares(row.qty) : '<span class="empty-val">—</span>'}</td>
                 <td>${held ? fmtKrw(row.avg_buy_price) : '<span class="empty-val">—</span>'}</td>
