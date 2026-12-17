@@ -74,6 +74,7 @@
 | [claude-usage-guide.md](claude-usage-guide.md) | 이 프로젝트에서 Claude로 작업·리뷰할 때의 원칙 (작업도 리뷰도 Claude인 워크플로우) |
 | [../upbit.md](../upbit.md) | 운영 가이드 — 서버 설치, PM2 프로세스 구성, Nginx, 배포, DB 테이블 |
 | [../code.md](../code.md) | 코드 구조 — 데이터 흐름, 핵심 모듈, 확장 가이드 |
+| [loading-button.md](loading-button.md) | ✅ 구현 완료 (2026-12-17) · 화면 공통 | 조회 버튼을 누르면 응답이 올 때까지 버튼 잠금 + 작은 스피너 |
 
 ---
 
