@@ -71,6 +71,7 @@
             <a href="{{ url_for('toss_trade_view') }}" class="nav-link{{ ' active' if active_page == 'toss_trade' }}">🤖 토스증권 자동매매(모의)</a>
             <a href="{{ url_for('sector_index_view') }}" class="nav-link{{ ' active' if active_page == 'sector_index' }}">📈 업종 일자별지수</a>
             <a href="{{ url_for('top_gainers_view') }}" class="nav-link{{ ' active' if active_page == 'top_gainers' }}">🚀 상승률 순위</a>
+            <a href="{{ url_for('disclosures_view') }}" class="nav-link{{ ' active' if active_page == 'disclosures' }}">📰 공시</a>
 
             <div class="dropdown">
                 <a class="nav-link dropdown-toggle{{ ' active' if active_group == 'lottery' }}" href="{{ url_for(group_items['lottery'][0][0]) }}">🎱 복권</a>
