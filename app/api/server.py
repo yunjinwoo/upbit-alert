@@ -98,8 +98,15 @@ from app.core.toss_auto_trader import (
 from app.core.brokers.toss_live_broker import TossLiveBroker
 from app.core.toss_account import get_account_holdings as get_toss_account_holdings
 from app.core.health import build_health
-from app.core.dart_disclosure import CORP_CLS_LABELS, RM_LABELS, viewer_url as dart_viewer_url
-from app.utils.db_manager import query_dart_disclosures
+from app.core.dart_disclosure import (
+    CORP_CLS_LABELS, RM_LABELS, COMPANY_DAYS_CHOICES, viewer_url as dart_viewer_url,
+    resolve_company as dart_resolve_company, fetch_company_disclosures, filter_company_rows,
+    refresh_corp_codes as dart_refresh_corp_codes, split_keywords as dart_split_keywords,
+)
+from app.utils.db_manager import (
+    query_dart_disclosures, search_dart_corps, get_dart_corp_codes_updated_at,
+    get_dart_alert_rules, add_dart_alert_rule, set_dart_alert_rule_enabled, delete_dart_alert_rule,
+)
 from app.config import Config
 import json
 import os
@@ -3237,6 +3244,12 @@ def _yyyymmdd(value):
     text = (value or '').replace('-', '').strip()
     return text if len(text) == 8 and text.isdigit() else None
 
+def _decorate_disclosure(r):
+    r['market'] = CORP_CLS_LABELS.get(r.get('corp_cls'), r.get('corp_cls') or '')
+    r['url'] = dart_viewer_url(r['rcept_no'])
+    r['rm_labels'] = [{'code': ch, 'label': RM_LABELS.get(ch, ch)} for ch in (r.get('rm') or '')]
+    return r
+
 @app.route('/api/disclosures', methods=['GET'])
 def disclosures_api():
     """저장된 DART 공시 조회 (DB 만 읽음, DART 호출 없음).
@@ -3254,9 +3267,7 @@ def disclosures_api():
             exclude=request.args.get('exclude'), limit=limit, offset=offset,
         )
         for r in result['rows']:
-            r['market'] = CORP_CLS_LABELS.get(r.get('corp_cls'), r.get('corp_cls') or '')
-            r['url'] = dart_viewer_url(r['rcept_no'])
-            r['rm_labels'] = [{'code': ch, 'label': RM_LABELS.get(ch, ch)} for ch in (r.get('rm') or '')]
+            _decorate_disclosure(r)
         runs = get_job_run_log(days=3, job_name='dart_disclosure', limit=1)
         last_run = runs[0] if runs else None
         return jsonify({
@@ -3266,6 +3277,93 @@ def disclosures_api():
             "last_run": {k: last_run.get(k) for k in ('start_time', 'success', 'count', 'error_message')} if last_run else None,
             "api_key_configured": bool(Config.DART_API_KEY),
         })
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+@app.route('/api/disclosures/corps', methods=['GET'])
+def disclosures_corps_api():
+    """종목 자동완성 — 회사명 일부/종목코드 앞부분 → 상장사 후보(최대 15개). DB 만 읽음."""
+    try:
+        return jsonify({"status": "success", "data": search_dart_corps(request.args.get('q'), limit=15)})
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+@app.route('/api/disclosures/company', methods=['GET'])
+def disclosures_company_api():
+    """종목 하나의 공시 — 입력(q)을 회사 하나로 풀 수 있으면 OpenDART 에 그 회사 공시를 바로 물어본다(10분 캐시).
+    여러 회사가 걸리면 mode=ambiguous 와 후보만 돌려준다(화면은 모아 둔 공시 목록으로 거른다)."""
+    try:
+        q = (request.args.get('q') or '').strip()
+        days = int(request.args.get('days') or 365)
+        if days not in COMPANY_DAYS_CHOICES:
+            days = 365
+        corp, candidates = dart_resolve_company(q)
+        # 고유번호 표가 아직 없으면(배포 직후) 한 번 받아 보고 다시 찾는다
+        if corp is None and Config.DART_API_KEY and not get_dart_corp_codes_updated_at():
+            try:
+                dart_refresh_corp_codes()
+                corp, candidates = dart_resolve_company(q)
+            except Exception as e:
+                app.logger.warning(f"[DART] 고유번호 표 받기 실패: {e}")
+        if corp is None:
+            return jsonify({"status": "success", "mode": "ambiguous" if candidates else "none", "candidates": candidates})
+        result = fetch_company_disclosures(corp['corp_code'], days=days)
+        rows = filter_company_rows(result['rows'], request.args.get('keywords'), request.args.get('exclude'))
+        rows = [_decorate_disclosure(dict(r)) for r in rows]
+        return jsonify({
+            "status": "success", "mode": "company", "corp": corp, "days": days,
+            "from": result['bgn_de'], "to": result['end_de'], "total_all": len(result['rows']),
+            "count": len(rows), "data": rows, "truncated": result['truncated'], "cached": result['cached'],
+        })
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+@app.route('/api/disclosures/alert-rules', methods=['GET'])
+def disclosures_alert_rules_api():
+    """공시 알림 규칙 목록"""
+    try:
+        return jsonify({"status": "success", "data": get_dart_alert_rules(), "slack_configured": bool(Config.SLACK_WEBHOOK_URL)})
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+@app.route('/api/disclosures/alert-rules', methods=['POST'])
+def disclosures_alert_rules_add_api():
+    """공시 알림 규칙 추가 — {stock: 종목코드/회사명(선택), keywords, exclude}. 종목이나 키워드 중 하나는 있어야 한다.
+    매매·설정과 무관한 알림 전용 테이블(dart_alert_rule)만 바꾼다."""
+    try:
+        body = request.get_json(silent=True) or {}
+        stock_input = (body.get('stock') or '').strip()
+        keywords = ', '.join(dart_split_keywords(body.get('keywords')))
+        exclude = ', '.join(dart_split_keywords(body.get('exclude')))
+        stock_code = corp_name = None
+        if stock_input:
+            corp, candidates = dart_resolve_company(stock_input)
+            if corp is None:
+                msg = (f"'{stock_input}' 에 맞는 종목이 여러 개예요: " + ', '.join(c['corp_name'] for c in candidates[:5])) \
+                    if candidates else f"'{stock_input}' 종목을 찾지 못했어요(종목코드 6자리로 넣어 보세요)"
+                return jsonify({"status": "error", "message": msg}), 400
+            stock_code, corp_name = corp['stock_code'], corp['corp_name']
+        if not stock_code and not keywords:
+            return jsonify({"status": "error", "message": "종목이나 공시명 키워드 중 하나는 넣어야 해요"}), 400
+        rule_id = add_dart_alert_rule(stock_code=stock_code, corp_name=corp_name, keywords=keywords, exclude=exclude)
+        return jsonify({"status": "success", "id": rule_id})
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+@app.route('/api/disclosures/alert-rules/<int:rule_id>/toggle', methods=['POST'])
+def disclosures_alert_rules_toggle_api(rule_id):
+    try:
+        body = request.get_json(silent=True) or {}
+        ok = set_dart_alert_rule_enabled(rule_id, bool(body.get('enabled')))
+        return jsonify({"status": "success" if ok else "error", "message": None if ok else "규칙이 없어요"}), (200 if ok else 404)
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+@app.route('/api/disclosures/alert-rules/<int:rule_id>', methods=['DELETE'])
+def disclosures_alert_rules_delete_api(rule_id):
+    try:
+        ok = delete_dart_alert_rule(rule_id)
+        return jsonify({"status": "success" if ok else "error", "message": None if ok else "규칙이 없어요"}), (200 if ok else 404)
     except Exception as e:
         return jsonify({"status": "error", "message": str(e)}), 500
 

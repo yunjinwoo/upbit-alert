@@ -162,6 +162,112 @@ def test_health_rule_registered():
     assert health.judge_freshness(rule, '20261216', datetime(2026, 12, 17, 9, 0))['status'] == 'ok'  # 9:30 전
 
 
+# ── 종목 하나 조회 ────────────────────────────────────────
+
+def _corp_zip(entries):
+    import io, zipfile
+    xml = '<?xml version="1.0" encoding="UTF-8"?><result>' + ''.join(
+        f'<list><corp_code>{c}</corp_code><corp_name>{n}</corp_name><stock_code>{s}</stock_code>'
+        f'<modify_date>20261201</modify_date></list>' for c, n, s in entries) + '</result>'
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w') as zf:
+        zf.writestr('CORPCODE.xml', xml.encode('utf-8'))
+    return buf.getvalue()
+
+
+CORPS = [('00126380', '삼성전자', '005930'), ('00164779', '삼성SDI', '006400'),
+         ('00149655', '삼성물산', '028260'), ('00999999', '비상장삼성', ' ')]
+
+
+def test_corp_codes_parse_refresh_and_resolve():
+    _fresh_db()
+    n = dd.refresh_corp_codes(now=NOW, download=lambda: _corp_zip(CORPS))
+    assert n == 3  # 종목코드 없는 회사는 뺀다
+    # 20시간 안에는 다시 받지 않는다
+    assert dd.refresh_corp_codes(now=NOW, download=lambda: (_ for _ in ()).throw(AssertionError('받으면 안 됨'))) == 0
+    corp, _ = dd.resolve_company('005930')
+    assert corp['corp_code'] == '00126380'
+    corp, _ = dd.resolve_company('삼성전자')
+    assert corp['stock_code'] == '005930'
+    corp, cands = dd.resolve_company('삼성')
+    assert corp is None and len(cands) == 3  # 여러 개면 정하지 않는다
+    assert cands[0]['corp_name'] in ('삼성SDI', '삼성물산', '삼성전자')
+    corp, _ = dd.resolve_company('SDI')
+    assert corp['stock_code'] == '006400'  # 후보가 하나면 그 회사
+    try:
+        dd.parse_corp_code_zip('{"status":"010","message":"등록되지 않은 키"}'.encode())
+    except dd.DartApiError as e:
+        assert '010' in str(e)
+    else:
+        raise AssertionError('zip 이 아니면 실패해야 한다')
+
+
+def test_search_falls_back_to_collected_disclosures():
+    _fresh_db()
+    db_manager.save_dart_disclosures([dd.normalize_item(_item('20261217000001', name='모아둔회사', code='333333'))])
+    corp, _ = dd.resolve_company('모아둔')
+    assert corp and corp['stock_code'] == '333333'
+
+
+def test_company_fetch_pages_cache_and_filter():
+    dd._company_cache.clear()
+    fake = FakePages([[_item('20261217000002', report='유상증자결정')], [_item('20261101000001', dt='20261101', report='[기재정정]유상증자결정')]])
+    res = dd.fetch_company_disclosures('00126380', days=365, now=NOW, fetch_page=fake)
+    assert len(res['rows']) == 2 and res['bgn_de'] == '20251217' and not res['cached']
+    again = dd.fetch_company_disclosures('00126380', days=365, now=NOW, fetch_page=fake)
+    assert again['cached'] and fake.calls == [1, 2]  # 두 번째는 캐시
+    assert [r['rcept_no'] for r in dd.filter_company_rows(res['rows'], '유상증자', '정정')] == ['20261217000002']
+
+
+# ── 알림 규칙 ─────────────────────────────────────────────
+
+def test_rule_matching():
+    row = dd.normalize_item(_item('1', code='005930', report='[기재정정]단일판매ㆍ공급계약체결'))
+    assert dd.rule_matches({'stock_code': '005930'}, row)
+    assert not dd.rule_matches({'stock_code': '000660'}, row)
+    assert dd.rule_matches({'keywords': '유상증자, 공급계약'}, row)
+    assert dd.rule_matches({'stock_code': '005930', 'keywords': '공급계약'}, row)
+    assert not dd.rule_matches({'stock_code': '005930', 'keywords': '유상증자'}, row)
+    assert not dd.rule_matches({'keywords': '공급계약', 'exclude': '정정'}, row)
+    assert not dd.rule_matches({}, row)  # 종목도 키워드도 없으면 아무것도 안 건다
+
+
+def test_collect_sends_alert_only_for_new_matching_rows():
+    _fresh_db()
+    db_manager.save_dart_disclosures([dd.normalize_item(_item('20261217000001', name='삼성전자', code='005930'))])
+    r1 = db_manager.add_dart_alert_rule(stock_code='005930', corp_name='삼성전자')
+    r2 = db_manager.add_dart_alert_rule(keywords='유상증자')
+    off = db_manager.add_dart_alert_rule(keywords='합병')
+    db_manager.set_dart_alert_rule_enabled(off, False)
+    fake = FakePages([[
+        _item('20261217000004', name='삼성전자', code='005930', report='유상증자결정'),   # 규칙 2개 → 한 번만
+        _item('20261217000003', name='에코프로', code='086520', report='회사합병결정'),     # 꺼진 규칙
+        _item('20261217000002', name='LG', code='003550', report='기업설명회'),            # 안 맞음
+        _item('20261217000001', name='삼성전자', code='005930'),                            # 이미 있던 공시
+    ]])
+    sent = []
+    res = dd.collect_dart_disclosures(now=NOW, fetch_page=fake, notify=sent.append)
+    assert res['inserted'] == 3 and res['alerted'] == 1
+    assert len(sent) == 1 and '유상증자결정' in sent[0] and '회사합병' not in sent[0] and '20261217000004' in sent[0]
+    rules = {r['id']: r for r in db_manager.get_dart_alert_rules()}
+    assert rules[r1]['match_count'] == 1 and rules[r2]['match_count'] == 1 and rules[off]['match_count'] == 0
+    assert rules[r1]['last_matched_at'] == '2026-12-17 10:00:00'
+
+
+def test_first_run_does_not_alert():
+    _fresh_db()
+    db_manager.add_dart_alert_rule(keywords='공급계약')
+    sent = []
+    res = dd.collect_dart_disclosures(now=NOW, fetch_page=FakePages([[_item('20261217000001')]]), notify=sent.append)
+    assert res['inserted'] == 1 and res['alerted'] == 0 and sent == []
+
+
+def test_alert_message_caps_items():
+    rows = [(dd.normalize_item(_item(f'2026121700{i:04d}', report='공급계약')), [{'keywords': '공급계약'}]) for i in range(25)]
+    msg = dd.build_alert_message(rows)
+    assert msg.count('\n• ') == dd.ALERT_MAX_ITEMS and '외 5건' in msg
+
+
 if __name__ == '__main__':
     tests = [(n, f) for n, f in list(globals().items()) if n.startswith('test_') and callable(f)]
     failed = []

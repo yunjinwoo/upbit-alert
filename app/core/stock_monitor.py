@@ -9,7 +9,7 @@ from app.utils.db_manager import save_stock_alert_to_db, init_db, save_api_token
 from app.core.kis_models import RequestHeader, RequestQueryParam, MarketCapQueryParam, FluctuationRankingResponse, MarketCapRankingResponse, StockInvestorDailyItem
 from app.core.upbit_monitor import send_slack_msg
 from app.core.stock_digest import send_stock_digest
-from app.core.dart_disclosure import collect_dart_disclosures
+from app.core.dart_disclosure import collect_dart_disclosures, refresh_corp_codes
 from app.utils.google_sheets import save_signal_score_to_sheet, save_signal_score_readme, save_investor_ranking_to_sheet
 from app.utils.sync_client import push_all_tables_to_server, push_top_gainers_to_server
 from app.utils.logger import get_logger
@@ -1111,6 +1111,11 @@ def run_job_dart_disclosure(full: bool = False, trigger_type: str = 'auto') -> b
         ok = False
         error_message = str(e)
         logger.error(f"[DART] 공시 수집 실패: {e}")
+    # 종목 검색용 상장사 고유번호 표 — 20시간 넘었을 때만 실제로 받는다(하루 한 번꼴). 실패해도 공시 수집과는 별개.
+    try:
+        refresh_corp_codes()
+    except Exception as e:
+        logger.warning(f"[DART] 상장사 고유번호 갱신 실패(다음 실행에서 재시도): {e}")
     _log_job_run('dart_disclosure_full' if full else 'dart_disclosure',
                  'DART 공시 수집 (오늘치 다시 훑기)' if full else 'DART 공시 수집',
                  'opendart /api/list.json', start, ok,

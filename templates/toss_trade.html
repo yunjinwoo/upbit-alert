@@ -401,6 +401,13 @@
              + `<span class="invest-label${over ? ' over' : ''}">${cb} / ${capTxt} (${Math.round(ratio * 100)}%${over ? ' 초과' : ''})</span>`;
     }
 
+    // 국내 종목(6자리 코드)만 — 공시 화면(/disclosures)에서 그 종목 공시를 연다
+    function disclosureLink(ticker) {
+        const code = String(ticker || '').replace(/^A(?=[0-9A-Z]{6}$)/, '');
+        return /^[0-9A-Z]{6}$/.test(code) && /\d/.test(code)
+            ? ` <a href="disclosures?company=${encodeURIComponent(code)}" target="_blank" title="공시 보기" style="text-decoration:none; font-size:0.8rem">📰</a>` : '';
+    }
+
     function stockLink(ticker, label) {
         return `<a href="${tossStockUrl(ticker)}" target="_blank" rel="noopener" style="color:inherit; text-decoration:none" onmouseover="this.style.textDecoration='underline'" onmouseout="this.style.textDecoration='none'">${label}</a>`;
     }
@@ -471,7 +478,7 @@
         return `
             <tr>
                 <td style="text-align:center">${checkboxHtml}</td>
-                <td>${stockLink(ticker, row.name || ticker)}${row.name ? ` <span class="text-muted" style="font-size:0.72rem">${ticker}</span>` : ''}</td>
+                <td>${stockLink(ticker, row.name || ticker)}${row.name ? ` <span class="text-muted" style="font-size:0.72rem">${ticker}</span>` : ''}${disclosureLink(ticker)}</td>
                 <td>${fmtKrw(row.current_price)}</td>
                 <td>${held ? fmtShares(row.qty) : '<span class="empty-val">—</span>'}</td>
                 <td>${held ? fmtKrw(row.avg_buy_price) : '<span class="empty-val">—</span>'}</td>
@@ -825,7 +832,7 @@
             const items = json.items || [];
             body.innerHTML = items.length ? items.map(i => `<tr>
                     <td><b>${escHtml(i.name)}</b> <span class="text-muted" style="font-size:0.72rem">${escHtml(i.symbol)}</span>
-                        ${i.bot_managed ? '<span class="status-badge status-dca_pending">🤖 봇</span>' : ''}</td>
+                        ${i.bot_managed ? '<span class="status-badge status-dca_pending">🤖 봇</span>' : ''}${i.currency === 'USD' ? '' : disclosureLink(i.symbol)}</td>
                     <td style="text-align:center">${i.currency === 'USD' ? '🇺🇸 USD' : '🇰🇷 KRW'}</td>
                     <td>${Number(i.qty).toLocaleString(undefined, { maximumFractionDigits: 6 })}주</td>
                     <td>${fmtMoney(i.avg_price, i.currency)}</td>
