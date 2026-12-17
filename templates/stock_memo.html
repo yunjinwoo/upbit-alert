@@ -157,7 +157,7 @@
                                     <span>
                                         <a href="https://stock.naver.com/domestic/stock/${r.code}/price" target="_blank" class="memo-card-name">${escHtml(r.name)}</a>
                                         <span class="memo-card-code">(${r.code})</span>
-                                        <button class="memo-chart-btn" onclick='selectChart(${JSON.stringify(r.code)}, ${JSON.stringify(r.name || "")})' title="차트 보기">📈</button>
+                                        <button class="memo-chart-btn" onclick='selectChart(${JSON.stringify(r.code)}, ${JSON.stringify(r.name || "")})' title="차트 보기">📈</button><a class="memo-chart-btn" href="disclosures?company=${encodeURIComponent(r.code)}" target="_blank" title="공시 보기" style="text-decoration:none">📰</a>
                                     </span>
                                     <span>
                                         <button class="memo-bump-btn" onclick="bumpMemo(${r.id})" title="맨 위로 올리기">⬆ 중요</button>

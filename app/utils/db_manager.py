@@ -5769,12 +5769,18 @@ def _ensure_dart_disclosure_table(cursor) -> None:
     cursor.execute('CREATE INDEX IF NOT EXISTS idx_dart_disclosure_stock ON dart_disclosure (stock_code)')
 
 
-def save_dart_disclosures(rows: list, collected_at: str = None) -> int:
-    """새로 들어간 행 수를 돌려준다(이미 있던 접수번호는 건너뜀)."""
+def save_dart_disclosures(rows: list, collected_at: str = None, return_rows: bool = False):
+    """새로 들어간 행 수를 돌려준다(이미 있던 접수번호는 건너뜀). return_rows=True 면 새로 들어간 행 목록 —
+    공시 알림 규칙은 이번에 처음 본 공시에만 걸어야 해서 필요하다."""
     conn = sqlite3.connect(DB_PATH)
     cursor = conn.cursor()
     _ensure_dart_disclosure_table(cursor)
     collected_at = collected_at or datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    existing = set()
+    if return_rows and rows:
+        nos = [r['rcept_no'] for r in rows]
+        cursor.execute(f"SELECT rcept_no FROM dart_disclosure WHERE rcept_no IN ({','.join('?' * len(nos))})", nos)
+        existing = {r[0] for r in cursor.fetchall()}
     before = conn.total_changes
     cursor.executemany(
         'INSERT OR IGNORE INTO dart_disclosure '
@@ -5786,6 +5792,13 @@ def save_dart_disclosures(rows: list, collected_at: str = None) -> int:
     inserted = conn.total_changes - before
     conn.commit()
     conn.close()
+    if return_rows:
+        seen, new_rows = set(existing), []
+        for r in rows:
+            if r['rcept_no'] not in seen:
+                seen.add(r['rcept_no'])
+                new_rows.append(r)
+        return new_rows
     return inserted
 
 
@@ -5859,3 +5872,158 @@ def query_dart_disclosures(date_from: str = None, date_to: str = None, markets=N
     last = cursor.fetchone()[0]
     conn.close()
     return {'rows': rows, 'total': total, 'last_collected_at': last}
+
+
+# ── DART 상장사 고유번호 — 종목코드(6자리) → DART corp_code(8자리). 종목 하나 공시 조회·자동완성용.
+# corpCode.xml 을 하루 한 번 통째로 받아 상장사만 넣는다(약 4천 행). 새로 받을 때마다 통째로 교체.
+
+def _ensure_dart_corp_code_table(cursor) -> None:
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS dart_corp_code (
+            corp_code TEXT PRIMARY KEY,
+            corp_name TEXT NOT NULL,
+            stock_code TEXT NOT NULL,
+            modify_date TEXT,
+            updated_at TEXT
+        )
+    ''')
+    cursor.execute('CREATE INDEX IF NOT EXISTS idx_dart_corp_code_stock ON dart_corp_code (stock_code)')
+
+
+def save_dart_corp_codes(rows: list, updated_at: str = None) -> None:
+    conn = sqlite3.connect(DB_PATH)
+    cursor = conn.cursor()
+    _ensure_dart_corp_code_table(cursor)
+    updated_at = updated_at or datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    cursor.execute('DELETE FROM dart_corp_code')
+    cursor.executemany(
+        'INSERT OR REPLACE INTO dart_corp_code (corp_code, corp_name, stock_code, modify_date, updated_at) VALUES (?, ?, ?, ?, ?)',
+        [(r['corp_code'], r['corp_name'], r['stock_code'], r.get('modify_date'), updated_at) for r in rows],
+    )
+    conn.commit()
+    conn.close()
+
+
+def get_dart_corp_codes_updated_at():
+    conn = sqlite3.connect(DB_PATH)
+    cursor = conn.cursor()
+    _ensure_dart_corp_code_table(cursor)
+    cursor.execute('SELECT MAX(updated_at) FROM dart_corp_code')
+    row = cursor.fetchone()
+    conn.close()
+    return row[0] if row else None
+
+
+def search_dart_corps(query: str, limit: int = 15) -> list:
+    """회사명 일부 또는 종목코드 앞부분으로 상장사 찾기 → [{corp_code, corp_name, stock_code}].
+    고유번호 표가 아직 비어 있어도 모아 둔 공시(dart_disclosure)에 나온 회사로 찾는다.
+    정확히 같은 이름/코드 → 이름이 그걸로 시작 → 나머지 순, 같으면 짧은 이름 먼저."""
+    q = (query or '').strip()
+    if not q:
+        return []
+    like = f'%{_escape_like(q)}%'
+    prefix = f'{_escape_like(q)}%'
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    cursor = conn.cursor()
+    _ensure_dart_corp_code_table(cursor)
+    _ensure_dart_disclosure_table(cursor)
+    cursor.execute(f'''
+        WITH corps AS (
+            SELECT corp_code, corp_name, stock_code FROM dart_corp_code
+            UNION
+            SELECT DISTINCT corp_code, corp_name, stock_code FROM dart_disclosure
+            WHERE stock_code IS NOT NULL AND corp_code IS NOT NULL
+              AND stock_code NOT IN (SELECT stock_code FROM dart_corp_code)
+        )
+        SELECT corp_code, corp_name, stock_code FROM corps
+        WHERE corp_name LIKE ? ESCAPE '\\' OR stock_code LIKE ? ESCAPE '\\'
+        GROUP BY stock_code
+        ORDER BY (corp_name = ? OR stock_code = ?) DESC, (corp_name LIKE ? ESCAPE '\\') DESC,
+                 LENGTH(corp_name), corp_name
+        LIMIT ?
+    ''', (like, prefix, q, q, prefix, int(limit)))
+    rows = [dict(r) for r in cursor.fetchall()]
+    conn.close()
+    return rows
+
+
+# ── DART 공시 알림 규칙 — /disclosures 화면에서 저장, 수집 때 새 공시가 맞으면 슬랙 알림(app/core/dart_disclosure.py)
+# 종목(stock_code)과 공시명 키워드는 둘 중 하나 이상 있어야 한다. 둘 다 있으면 "그 종목의 그 키워드 공시"만.
+
+def _ensure_dart_alert_rule_table(cursor) -> None:
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS dart_alert_rule (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            stock_code TEXT,
+            corp_name TEXT,
+            keywords TEXT,
+            exclude TEXT,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT,
+            last_matched_at TEXT,
+            match_count INTEGER NOT NULL DEFAULT 0
+        )
+    ''')
+
+
+def get_dart_alert_rules(enabled_only: bool = False) -> list:
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    cursor = conn.cursor()
+    _ensure_dart_alert_rule_table(cursor)
+    cursor.execute('SELECT * FROM dart_alert_rule' + (' WHERE enabled = 1' if enabled_only else '') + ' ORDER BY id')
+    rows = [{**dict(r), 'enabled': bool(r['enabled'])} for r in cursor.fetchall()]
+    conn.close()
+    return rows
+
+
+def add_dart_alert_rule(stock_code: str = None, corp_name: str = None, keywords: str = None, exclude: str = None) -> int:
+    conn = sqlite3.connect(DB_PATH)
+    cursor = conn.cursor()
+    _ensure_dart_alert_rule_table(cursor)
+    cursor.execute(
+        'INSERT INTO dart_alert_rule (stock_code, corp_name, keywords, exclude, enabled, created_at) VALUES (?, ?, ?, ?, 1, ?)',
+        (stock_code or None, corp_name or None, keywords or None, exclude or None,
+         datetime.now().strftime('%Y-%m-%d %H:%M:%S')),
+    )
+    rule_id = cursor.lastrowid
+    conn.commit()
+    conn.close()
+    return rule_id
+
+
+def set_dart_alert_rule_enabled(rule_id: int, enabled: bool) -> bool:
+    conn = sqlite3.connect(DB_PATH)
+    cursor = conn.cursor()
+    _ensure_dart_alert_rule_table(cursor)
+    cursor.execute('UPDATE dart_alert_rule SET enabled = ? WHERE id = ?', (1 if enabled else 0, int(rule_id)))
+    ok = cursor.rowcount > 0
+    conn.commit()
+    conn.close()
+    return ok
+
+
+def delete_dart_alert_rule(rule_id: int) -> bool:
+    conn = sqlite3.connect(DB_PATH)
+    cursor = conn.cursor()
+    _ensure_dart_alert_rule_table(cursor)
+    cursor.execute('DELETE FROM dart_alert_rule WHERE id = ?', (int(rule_id),))
+    ok = cursor.rowcount > 0
+    conn.commit()
+    conn.close()
+    return ok
+
+
+def record_dart_alert_matches(counts: dict, matched_at: str = None) -> None:
+    """{rule_id: 이번에 맞은 공시 수} → 규칙별 마지막 알림 시각·누적 건수(화면 표시용)."""
+    if not counts:
+        return
+    conn = sqlite3.connect(DB_PATH)
+    cursor = conn.cursor()
+    _ensure_dart_alert_rule_table(cursor)
+    matched_at = matched_at or datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    cursor.executemany('UPDATE dart_alert_rule SET last_matched_at = ?, match_count = match_count + ? WHERE id = ?',
+                       [(matched_at, n, rid) for rid, n in counts.items()])
+    conn.commit()
+    conn.close()
