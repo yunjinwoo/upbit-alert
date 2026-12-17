@@ -28,7 +28,7 @@
     function selectChart(code, name) {
         document.getElementById('chartStockLabel').textContent = `${name} (${code})`;
         document.getElementById('chartLinks').style.display = '';
-        document.getElementById('chartNaverLink').href = `https://finance.naver.com/item/fchart.naver?code=${code}`;
+        document.getElementById('chartNaverLink').href = `https://stock.naver.com/domestic/stock/${code}/price`;
         document.getElementById('chartTvLink').href = `https://www.tradingview.com/chart/?symbol=KRX%3A${code}`;
         document.getElementById('chartTossLink').href = `https://www.tossinvest.com/stocks/A${code}/order`;
         document.getElementById('chartArea').innerHTML =
