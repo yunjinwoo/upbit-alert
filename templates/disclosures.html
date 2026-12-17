@@ -29,6 +29,8 @@
         .rule-table { font-size: 0.82rem; }
         .rule-table td { vertical-align: middle; }
         .rule-off td:not(:first-child) { color: #adb5bd; }
+        .div-tag { display: inline-block; background: #fff4e5; color: #b45309; border-radius: 4px; padding: 0 6px; font-size: 0.75rem; margin-left: 4px; white-space: nowrap; }
+        .yield-hi { color: #d60000; font-weight: bold; }
         .main-navbar { background-color: #1a1a2e; }
         .main-navbar .navbar-brand { color: #fff; font-weight: bold; }
         .main-navbar .nav-link { color: rgba(255,255,255,0.75) !important; font-size: 0.82rem; }
@@ -69,6 +71,13 @@
                 <div class="filter-label">제외</div>
                 <input type="text" id="ruleExclude" class="form-control form-control-sm" style="width: 10rem;" placeholder="예: 정정">
             </div>
+            <div class="col-auto">
+                <div class="filter-label" title="현금ㆍ현물배당결정 공시 중 시가배당률(보통주)이 이 값 이상일 때만">시가배당률 ≥ (선택)</div>
+                <div class="input-group input-group-sm" style="width: 6.5rem;">
+                    <input type="number" id="ruleMinYield" class="form-control" min="0" max="100" step="0.1" placeholder="5">
+                    <span class="input-group-text">%</span>
+                </div>
+            </div>
             <div class="col-auto d-flex gap-1">
                 <button class="btn btn-sm btn-success" data-loading onclick="addRule()">알림 추가</button>
                 <button class="btn btn-sm btn-outline-secondary" data-no-loading onclick="fillRuleFromFilter()" title="아래 검색 조건(회사·포함·제외)을 그대로 옮겨 옵니다">검색 조건 가져오기</button>
@@ -76,7 +85,7 @@
         </div>
         <div class="small text-danger mb-1" id="ruleError"></div>
         <table class="table table-sm rule-table mb-0">
-            <thead class="table-light"><tr><th style="width: 4rem;">켜기</th><th>종목</th><th>키워드</th><th>제외</th><th>마지막 알림</th><th>누적</th><th></th></tr></thead>
+            <thead class="table-light"><tr><th style="width: 4rem;">켜기</th><th>종목</th><th>키워드</th><th>제외</th><th>시가배당률</th><th>마지막 알림</th><th>누적</th><th></th></tr></thead>
             <tbody id="ruleBody"></tbody>
         </table>
     </div>
@@ -128,6 +137,32 @@
             <span class="badge rounded-pill text-bg-light border chip" onclick="clearKeywords()">지우기</span>
         </div>
         <datalist id="corpList"></datalist>
+    </div>
+
+    <!-- 배당결정 모아보기 -->
+    <div class="table-container">
+        <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+            <h6 class="mb-0">💰 배당 결정 <small class="text-muted fw-normal">'현금ㆍ현물배당결정' 공시 본문에서 읽은 값 · 시가배당률 높은 순 · 보통주 기준</small></h6>
+            <div class="d-flex gap-2 align-items-center">
+                <select id="divDays" class="form-select form-select-sm" style="width: auto;">
+                    <option value="7">최근 7일</option>
+                    <option value="30" selected>최근 30일</option>
+                    <option value="60">최근 60일</option>
+                    <option value="365">최근 1년</option>
+                </select>
+                <div class="input-group input-group-sm" style="width: 9rem;">
+                    <span class="input-group-text">≥</span>
+                    <input type="number" id="divMinYield" class="form-control" min="0" step="0.5" placeholder="하한">
+                    <span class="input-group-text">%</span>
+                </div>
+            </div>
+        </div>
+        <div class="table-scroll" style="max-height: 360px; overflow-y: auto;">
+            <table class="table table-sm table-hover disc-table mb-0">
+                <thead class="table-light" style="position: sticky; top: 0;"><tr><th>시가배당률</th><th>회사</th><th>1주당 배당금</th><th>배당구분</th><th>배당기준일</th><th>지급 예정일</th><th>접수일</th><th>공시</th></tr></thead>
+                <tbody id="divBody"></tbody>
+            </table>
+        </div>
     </div>
 
     <!-- 종목 하나 (DART 바로 조회) -->
@@ -189,9 +224,18 @@ function el(id) { return document.getElementById(id); }
 
 // ── 알림 규칙 ────────────────────────────────────────────
 // 서버(app/core/dart_disclosure.rule_matches)와 같은 규칙 — 표시용
+function isDividendDecision(name) {
+    name = name || '';
+    return name.includes('배당결정') && name.includes('현금') && !name.includes('주주명부') && !name.includes('자회사');
+}
 function ruleMatches(rule, r) {
     const kws = splitKw(rule.keywords);
-    if (!rule.stock_code && !kws.length) return false;
+    const minY = rule.min_yield;
+    if (!rule.stock_code && !kws.length && minY == null) return false;
+    if (minY != null) {
+        const y = r.dividend ? r.dividend.yield_pct : null;
+        if (!isDividendDecision(r.report_nm) || y == null || y < minY) return false;
+    }
     if (rule.stock_code && r.stock_code !== rule.stock_code) return false;
     const title = r.report_nm || '';
     if (kws.length && !kws.some(k => title.includes(k))) return false;
@@ -204,7 +248,7 @@ function bellFor(r) {
 }
 async function loadRules() {
     const d = await (await fetch('api/disclosures/alert-rules')).json();
-    if (d.status !== 'success') { el('ruleBody').innerHTML = `<tr><td colspan="7" class="text-danger">${esc(d.message)}</td></tr>`; return; }
+    if (d.status !== 'success') { el('ruleBody').innerHTML = `<tr><td colspan="8" class="text-danger">${esc(d.message)}</td></tr>`; return; }
     rules = d.data;
     el('slackStatus').innerHTML = d.slack_configured ? '' : '<span class="badge bg-warning text-dark">SLACK_TOKEN 없음 — 알림이 나가지 않아요</span>';
     el('ruleBody').innerHTML = rules.length ? rules.map(r => `<tr class="${r.enabled ? '' : 'rule-off'}">
@@ -212,20 +256,22 @@ async function loadRules() {
             <td>${r.stock_code ? `<a href="#" onclick="openCompany('${esc(r.stock_code)}'); return false;">${esc(r.corp_name || '')}</a> <span class="text-muted">${esc(r.stock_code)}</span>` : '<span class="text-muted">전체 종목</span>'}</td>
             <td>${r.keywords ? esc(r.keywords) : '<span class="text-muted">모든 공시</span>'}</td>
             <td>${esc(r.exclude || '')}</td>
+            <td>${r.min_yield != null ? `≥ ${esc(r.min_yield)}%` : ''}</td>
             <td class="text-muted">${esc(r.last_matched_at || '-')}</td>
             <td>${esc(r.match_count || 0)}</td>
             <td class="text-end"><button class="btn btn-sm btn-link text-danger p-0" data-no-loading onclick="deleteRule(${r.id})" title="삭제">✕</button></td>
         </tr>`).join('')
-        : '<tr><td colspan="7" class="text-muted text-center">아직 알림 규칙이 없습니다. 종목이나 키워드를 넣고 "알림 추가"를 누르세요.</td></tr>';
+        : '<tr><td colspan="8" class="text-muted text-center">아직 알림 규칙이 없습니다. 종목·키워드·시가배당률 하한 중 하나 이상 넣고 "알림 추가"를 누르세요.</td></tr>';
 }
 async function addRule() {
     el('ruleError').textContent = '';
-    const payload = { stock: el('ruleStock').value.trim(), keywords: el('ruleKeywords').value.trim(), exclude: el('ruleExclude').value.trim() };
+    const payload = { stock: el('ruleStock').value.trim(), keywords: el('ruleKeywords').value.trim(),
+                      exclude: el('ruleExclude').value.trim(), min_yield: el('ruleMinYield').value.trim() };
     const d = await (await fetch('api/disclosures/alert-rules', {
         method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload),
     })).json();
     if (d.status !== 'success') { el('ruleError').textContent = d.message || '추가 실패'; return; }
-    ['ruleStock', 'ruleKeywords', 'ruleExclude'].forEach(id => el(id).value = '');
+    ['ruleStock', 'ruleKeywords', 'ruleExclude', 'ruleMinYield'].forEach(id => el(id).value = '');
     await loadRules();
     loadList(false);
 }
@@ -312,6 +358,35 @@ function restoreFilters() {
     if (company) el('company').value = company;
 }
 
+function fmtWon(v) { return v == null ? '-' : Number(v).toLocaleString() + '원'; }
+function shortDate(s) { return s ? esc(String(s).slice(2)) : '-'; }
+function divTag(r) {
+    const d = r.dividend;
+    if (!d) return isDividendDecision(r.report_nm) ? '<span class="div-tag" title="본문을 아직 못 읽었거나 숫자를 찾지 못했어요">💰 -</span>' : '';
+    const parts = [];
+    if (d.yield_pct != null) parts.push(`<b>${esc(d.yield_pct)}%</b>`);
+    if (d.dps != null) parts.push(`1주 ${fmtWon(d.dps)}`);
+    if (d.record_date) parts.push(`기준 ${shortDate(d.record_date)}`);
+    return `<span class="div-tag">💰 ${parts.join(' · ')}</span>`;
+}
+async function loadDividends() {
+    const qs = new URLSearchParams({from: localDate(Number(el('divDays').value)), to: localDate(0),
+                                    min_yield: el('divMinYield').value.trim()});
+    const d = await (await fetch('api/disclosures/dividends?' + qs.toString())).json();
+    const body = el('divBody');
+    if (d.status !== 'success') { body.innerHTML = `<tr><td colspan="8" class="text-danger">불러오기 실패: ${esc(d.message)}</td></tr>`; return; }
+    body.innerHTML = d.data.length ? d.data.map(r => `<tr>
+            <td class="nowrap ${r.yield_pct != null && r.yield_pct >= 5 ? 'yield-hi' : ''}">${r.yield_pct != null ? esc(r.yield_pct) + '%' : '-'}</td>
+            <td class="nowrap">${companyCell(r)}</td>
+            <td class="nowrap text-end">${fmtWon(r.dps)}</td>
+            <td class="nowrap">${esc(r.dividend_type || '-')}</td>
+            <td class="nowrap">${esc(r.record_date || '-')}</td>
+            <td class="nowrap">${esc(r.pay_date || '-')}</td>
+            <td class="nowrap text-muted">${fmtDt(r.rcept_dt)}</td>
+            <td><a class="report-link" href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.report_nm)}</a></td>
+        </tr>`).join('')
+        : '<tr><td colspan="8" class="text-center text-muted py-3">이 기간에 읽은 배당결정 공시가 없습니다. (수집을 시작한 뒤의 공시만 있어요)</td></tr>';
+}
 function rmTags(r) { return (r.rm_labels || []).map(t => `<span class="rm-tag" title="${esc(t.label)}">${esc(t.code)}</span>`).join(''); }
 function companyCell(r) {
     return r.stock_code
@@ -325,7 +400,7 @@ function rowHtml(r, isNew) {
         <td class="nowrap text-muted">${seenAt}</td>
         <td class="nowrap"><span class="mk mk-${esc(r.corp_cls)}">${esc(r.market)}</span></td>
         <td class="nowrap">${companyCell(r)}</td>
-        <td>${bellFor(r)}<a class="report-link" href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.report_nm)}</a></td>
+        <td>${bellFor(r)}<a class="report-link" href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.report_nm)}</a>${divTag(r)}</td>
         <td class="nowrap text-muted">${esc(r.flr_nm)}</td>
         <td class="nowrap">${rmTags(r)}</td>
     </tr>`;
@@ -372,7 +447,7 @@ async function loadCompany(f) {
         + (d.truncated ? ' · 1,000건까지만 받음' : '') + (d.cached ? ' · 10분 안에 받은 결과' : '');
     el('companyBody').innerHTML = d.data.length
         ? d.data.map(r => `<tr><td class="nowrap">${fmtDt(r.rcept_dt)}</td>
-            <td>${bellFor(r)}<a class="report-link" href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.report_nm)}</a></td>
+            <td>${bellFor(r)}<a class="report-link" href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.report_nm)}</a>${divTag(r)}</td>
             <td class="nowrap text-muted">${esc(r.flr_nm)}</td><td class="nowrap">${rmTags(r)}</td></tr>`).join('')
         : '<tr><td colspan="4" class="text-center text-muted py-3">이 기간에 조건에 맞는 공시가 없습니다.</td></tr>';
     return true;
@@ -429,17 +504,20 @@ function updateSummary(d) {
 
 el('autoRefresh').addEventListener('change', e => {
     clearInterval(timer);
-    if (e.target.checked) timer = setInterval(() => loadList(false), 60000);
+    if (e.target.checked) timer = setInterval(() => { loadList(false); loadDividends(); }, 60000);
 });
 ['company', 'keywords', 'exclude'].forEach(id => el(id).addEventListener('keydown', e => { if (e.key === 'Enter') loadList(true); }));
 el('company').addEventListener('change', () => loadList(true));   // 자동완성에서 고르면 바로 조회
 el('companyDays').addEventListener('change', () => loadList(true));
+el('divDays').addEventListener('change', loadDividends);
+el('divMinYield').addEventListener('change', loadDividends);
+el('divMinYield').addEventListener('keydown', e => { if (e.key === 'Enter') loadDividends(); });
 document.querySelectorAll('#marketBox input, #dateFrom, #dateTo').forEach(x => x.addEventListener('change', () => loadList(true)));
 attachCorpSuggest(el('company'));
 attachCorpSuggest(el('ruleStock'));
 
 restoreFilters();
-loadRules().finally(() => loadList(true));
+loadRules().finally(() => { loadList(true); loadDividends(); });
 </script>
 </body>
 </html>

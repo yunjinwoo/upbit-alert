@@ -5965,6 +5965,11 @@ def _ensure_dart_alert_rule_table(cursor) -> None:
             match_count INTEGER NOT NULL DEFAULT 0
         )
     ''')
+    # 시가배당률 하한(%) — 2026-12-17 추가. 값이 있으면 그 이상인 배당결정 공시에만 맞는다.
+    try:
+        cursor.execute('ALTER TABLE dart_alert_rule ADD COLUMN min_yield REAL')
+    except sqlite3.OperationalError:
+        pass  # 이미 있음
 
 
 def get_dart_alert_rules(enabled_only: bool = False) -> list:
@@ -5978,13 +5983,15 @@ def get_dart_alert_rules(enabled_only: bool = False) -> list:
     return rows
 
 
-def add_dart_alert_rule(stock_code: str = None, corp_name: str = None, keywords: str = None, exclude: str = None) -> int:
+def add_dart_alert_rule(stock_code: str = None, corp_name: str = None, keywords: str = None, exclude: str = None,
+                        min_yield: float = None) -> int:
     conn = sqlite3.connect(DB_PATH)
     cursor = conn.cursor()
     _ensure_dart_alert_rule_table(cursor)
     cursor.execute(
-        'INSERT INTO dart_alert_rule (stock_code, corp_name, keywords, exclude, enabled, created_at) VALUES (?, ?, ?, ?, 1, ?)',
-        (stock_code or None, corp_name or None, keywords or None, exclude or None,
+        'INSERT INTO dart_alert_rule (stock_code, corp_name, keywords, exclude, min_yield, enabled, created_at) '
+        'VALUES (?, ?, ?, ?, ?, 1, ?)',
+        (stock_code or None, corp_name or None, keywords or None, exclude or None, min_yield,
          datetime.now().strftime('%Y-%m-%d %H:%M:%S')),
     )
     rule_id = cursor.lastrowid
@@ -6027,3 +6034,118 @@ def record_dart_alert_matches(counts: dict, matched_at: str = None) -> None:
                        [(matched_at, n, rid) for rid, n in counts.items()])
     conn.commit()
     conn.close()
+
+
+# ── DART 배당결정 — app/core/dart_dividend.py
+# '현금ㆍ현물배당결정' 공시 본문에서 뽑은 숫자. 공시(dart_disclosure)와 접수번호로 1:1.
+# 못 읽은 공시는 error·attempts 를 남기고 몇 번 더 시도한다. 행이 작아 보관 기간 정리는 하지 않는다.
+# 배당결정 판정은 dart_dividend.is_dividend_decision 과 같은 조건이어야 한다.
+_DIVIDEND_DECISION_SQL = ("d.report_nm LIKE '%배당결정%' AND d.report_nm LIKE '%현금%' "
+                          "AND d.report_nm NOT LIKE '%주주명부%' AND d.report_nm NOT LIKE '%자회사%'")
+
+
+def _ensure_dart_dividend_table(cursor) -> None:
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS dart_dividend (
+            rcept_no TEXT PRIMARY KEY,
+            dividend_type TEXT,
+            dividend_kind TEXT,
+            dps REAL,
+            yield_pct REAL,
+            total_amount REAL,
+            record_date TEXT,
+            pay_date TEXT,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            error TEXT,
+            parsed_at TEXT
+        )
+    ''')
+
+
+def get_pending_dart_dividends(since_dt: str, max_attempts: int, limit: int = 30) -> list:
+    """since_dt(YYYYMMDD) 이후 배당결정 공시 중 아직 안 읽었거나, 못 읽고 시도 횟수가 남은 것(최신순)."""
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    cursor = conn.cursor()
+    _ensure_dart_disclosure_table(cursor)
+    _ensure_dart_dividend_table(cursor)
+    cursor.execute(f'''
+        SELECT d.rcept_no, d.corp_name, d.report_nm FROM dart_disclosure d
+        LEFT JOIN dart_dividend v ON v.rcept_no = d.rcept_no
+        WHERE {_DIVIDEND_DECISION_SQL} AND d.rcept_dt >= ?
+          AND (v.rcept_no IS NULL OR (v.error IS NOT NULL AND v.attempts < ?))
+        ORDER BY d.rcept_no DESC LIMIT ?
+    ''', (since_dt, int(max_attempts), int(limit)))
+    rows = [dict(r) for r in cursor.fetchall()]
+    conn.close()
+    return rows
+
+
+def save_dart_dividend(rcept_no: str, info: dict, error: str = None, parsed_at: str = None) -> None:
+    """읽은 결과 저장. 실패(error)면 숫자는 비우고 시도 횟수만 올린다."""
+    conn = sqlite3.connect(DB_PATH)
+    cursor = conn.cursor()
+    _ensure_dart_dividend_table(cursor)
+    parsed_at = parsed_at or datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    info = info or {}
+    cursor.execute('''
+        INSERT INTO dart_dividend (rcept_no, dividend_type, dividend_kind, dps, yield_pct, total_amount,
+                                   record_date, pay_date, attempts, error, parsed_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+        ON CONFLICT(rcept_no) DO UPDATE SET
+            dividend_type = excluded.dividend_type, dividend_kind = excluded.dividend_kind, dps = excluded.dps,
+            yield_pct = excluded.yield_pct, total_amount = excluded.total_amount, record_date = excluded.record_date,
+            pay_date = excluded.pay_date, attempts = dart_dividend.attempts + 1, error = excluded.error,
+            parsed_at = excluded.parsed_at
+    ''', (rcept_no, info.get('dividend_type'), info.get('dividend_kind'), info.get('dps'), info.get('yield_pct'),
+          info.get('total_amount'), info.get('record_date'), info.get('pay_date'), error, parsed_at))
+    conn.commit()
+    conn.close()
+
+
+def get_dart_dividends(rcept_nos: list) -> dict:
+    """{접수번호: 배당 정보} — 읽은 것만(error 없는 것)."""
+    nos = [n for n in rcept_nos if n]
+    if not nos:
+        return {}
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    cursor = conn.cursor()
+    _ensure_dart_dividend_table(cursor)
+    out = {}
+    for i in range(0, len(nos), 500):
+        chunk = nos[i:i + 500]
+        cursor.execute(f"SELECT * FROM dart_dividend WHERE error IS NULL AND rcept_no IN ({','.join('?' * len(chunk))})", chunk)
+        out.update({r['rcept_no']: dict(r) for r in cursor.fetchall()})
+    conn.close()
+    return out
+
+
+def query_dart_dividends(date_from: str = None, date_to: str = None, min_yield: float = None,
+                         markets=None, limit: int = 300) -> list:
+    """읽은 배당결정 공시 목록(시가배당률 높은 순, 모르는 값은 맨 뒤). 날짜는 접수일 YYYYMMDD.
+    정정 공시가 있으면 같은 회사·기준일의 원래 공시도 같이 나올 수 있다 — 화면에서 공시명으로 구분한다."""
+    where, params = [_DIVIDEND_DECISION_SQL, 'v.error IS NULL'], []
+    if date_from:
+        where.append('d.rcept_dt >= ?'); params.append(date_from)
+    if date_to:
+        where.append('d.rcept_dt <= ?'); params.append(date_to)
+    if min_yield is not None:
+        where.append('v.yield_pct >= ?'); params.append(float(min_yield))
+    if markets:
+        where.append(f"d.corp_cls IN ({','.join('?' * len(markets))})"); params.extend(markets)
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    cursor = conn.cursor()
+    _ensure_dart_disclosure_table(cursor)
+    _ensure_dart_dividend_table(cursor)
+    cursor.execute(f'''
+        SELECT d.*, v.dividend_type, v.dividend_kind, v.dps, v.yield_pct, v.total_amount, v.record_date, v.pay_date
+        FROM dart_disclosure d JOIN dart_dividend v ON v.rcept_no = d.rcept_no
+        WHERE {' AND '.join(where)}
+        ORDER BY v.yield_pct IS NULL, v.yield_pct DESC, d.rcept_no DESC
+        LIMIT ?
+    ''', params + [int(limit)])
+    rows = [dict(r) for r in cursor.fetchall()]
+    conn.close()
+    return rows
