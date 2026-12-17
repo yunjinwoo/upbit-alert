@@ -58,6 +58,10 @@ class Config:
     TOSS_API_BASE = "https://openapi.tossinvest.com"
     TOSS_SCREENING_UNIVERSE_SIZE = 200  # 스크리닝 대상 종목 수(시가총액 상위 N, stock_market_cap_daily 재사용)
 
+    # OpenDART(금융감독원 전자공시 Open API) 인증키 — 공시 수집(app/core/dart_disclosure.py, stock-bot)용.
+    # opendart.fss.or.kr 에서 무료 발급. 비워두면 공시 수집 잡이 "키 없음"으로 실패 기록만 남긴다.
+    DART_API_KEY = os.getenv("DART_API_KEY", "")
+
     # Google Sheets
     SHEET_NAME = "py-upbit-alram"
     CREDENTIALS_FILE = "credentials.json"

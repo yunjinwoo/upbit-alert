@@ -75,7 +75,7 @@ from app.core.stock_monitor import (
     fetch_fluctuation_ranking, fetch_fluctuation_ranking_combined, fetch_big_movers,
     run_job_hts_top_view, run_job_investor_trend, run_job_sector_index,
     run_job_market_cap_and_signal_score, run_job_market_cap_morning_backup, run_job_remote_sync, run_job_top_interest,
-    run_job_top_gainers, run_job_top_gainers_sync,
+    run_job_top_gainers, run_job_top_gainers_sync, run_job_dart_disclosure,
     SECTOR_NAMES,
 )
 from app.core.upbit_market_analysis import run_coin_screening
@@ -98,6 +98,8 @@ from app.core.toss_auto_trader import (
 from app.core.brokers.toss_live_broker import TossLiveBroker
 from app.core.toss_account import get_account_holdings as get_toss_account_holdings
 from app.core.health import build_health
+from app.core.dart_disclosure import CORP_CLS_LABELS, RM_LABELS, viewer_url as dart_viewer_url
+from app.utils.db_manager import query_dart_disclosures
 from app.config import Config
 import json
 import os
@@ -2857,6 +2859,7 @@ JOB_RUNNERS = {
     'remote_sync': lambda: run_job_remote_sync(trigger_type='manual'),
     'top_interest': lambda: run_job_top_interest(trigger_type='manual'),
     'top_gainers_sync': lambda: run_job_top_gainers_sync(trigger_type='manual'),
+    'dart_disclosure': lambda: run_job_dart_disclosure(trigger_type='manual'),
 }
 
 @app.route('/api/job-log', methods=['GET'])
@@ -3223,6 +3226,48 @@ def ranking_preview_api():
 # 상승률(등락률) 순위 — 실시간 조회 전용, DB 저장 없음
 # ──────────────────────────────────────────────
 TOP_GAINERS_MARKETS = {'all': '0000', 'kospi': '0001', 'kosdaq': '1001'}
+
+@app.route('/disclosures')
+def disclosures_view():
+    """DART 공시 목록 — stock-bot 이 10분마다 모은 공시를 날짜·시장·회사·공시명 키워드로 거른다(읽기 전용)"""
+    return render_template('disclosures.html', active_page='disclosures')
+
+def _yyyymmdd(value):
+    """'2026-12-17' / '20261217' → '20261217'. 비었거나 형식이 다르면 None."""
+    text = (value or '').replace('-', '').strip()
+    return text if len(text) == 8 and text.isdigit() else None
+
+@app.route('/api/disclosures', methods=['GET'])
+def disclosures_api():
+    """저장된 DART 공시 조회 (DB 만 읽음, DART 호출 없음).
+    from/to(YYYY-MM-DD), market(Y,K,N,E 쉼표), company(회사명 일부·종목코드), keywords/exclude(쉼표), limit/offset"""
+    try:
+        today = _dt.now().strftime('%Y%m%d')
+        date_from = _yyyymmdd(request.args.get('from')) or today
+        date_to = _yyyymmdd(request.args.get('to')) or today
+        markets = [m for m in (request.args.get('market') or '').split(',') if m in CORP_CLS_LABELS]
+        limit = max(1, min(int(request.args.get('limit') or 300), 1000))
+        offset = max(0, int(request.args.get('offset') or 0))
+        result = query_dart_disclosures(
+            date_from=date_from, date_to=date_to, markets=markets or None,
+            company=request.args.get('company'), keywords=request.args.get('keywords'),
+            exclude=request.args.get('exclude'), limit=limit, offset=offset,
+        )
+        for r in result['rows']:
+            r['market'] = CORP_CLS_LABELS.get(r.get('corp_cls'), r.get('corp_cls') or '')
+            r['url'] = dart_viewer_url(r['rcept_no'])
+            r['rm_labels'] = [{'code': ch, 'label': RM_LABELS.get(ch, ch)} for ch in (r.get('rm') or '')]
+        runs = get_job_run_log(days=3, job_name='dart_disclosure', limit=1)
+        last_run = runs[0] if runs else None
+        return jsonify({
+            "status": "success", "from": date_from, "to": date_to,
+            "total": result['total'], "count": len(result['rows']), "data": result['rows'],
+            "last_collected_at": result['last_collected_at'],
+            "last_run": {k: last_run.get(k) for k in ('start_time', 'success', 'count', 'error_message')} if last_run else None,
+            "api_key_configured": bool(Config.DART_API_KEY),
+        })
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
 
 @app.route('/top-gainers')
 def top_gainers_view():

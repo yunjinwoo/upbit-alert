@@ -37,6 +37,10 @@ FRESHNESS_RULES = [
      'column': 'date', 'schedule': 'kr_weekday', 'due': (19, 40), 'process': 'stock-bot'},
     {'key': 'sector_index', 'label': '업종 일자별지수(평일 14/19시)', 'table': 'sector_index_daily',
      'column': 'date', 'schedule': 'kr_weekday', 'due': (19, 40), 'process': 'stock-bot'},
+    # 공시는 평일 아침부터 계속 들어온다 — 9:30 까지 오늘 접수분이 하나도 없으면 수집이 멈춘 것.
+    # DART_API_KEY 가 없으면 수집을 건너뛰어 empty 로 보인다.
+    {'key': 'dart_disclosure', 'label': 'DART 공시(평일 8~20시 10분마다)', 'table': 'dart_disclosure',
+     'column': 'rcept_dt', 'schedule': 'kr_weekday', 'due': (9, 30), 'process': 'stock-bot'},
 ]
 
 HOLIDAY_NOTE = '공휴일(휴장일)이면 정상일 수 있음'

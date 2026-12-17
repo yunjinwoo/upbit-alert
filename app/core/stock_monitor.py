@@ -9,6 +9,7 @@ from app.utils.db_manager import save_stock_alert_to_db, init_db, save_api_token
 from app.core.kis_models import RequestHeader, RequestQueryParam, MarketCapQueryParam, FluctuationRankingResponse, MarketCapRankingResponse, StockInvestorDailyItem
 from app.core.upbit_monitor import send_slack_msg
 from app.core.stock_digest import send_stock_digest
+from app.core.dart_disclosure import collect_dart_disclosures
 from app.utils.google_sheets import save_signal_score_to_sheet, save_signal_score_readme, save_investor_ranking_to_sheet
 from app.utils.sync_client import push_all_tables_to_server, push_top_gainers_to_server
 from app.utils.logger import get_logger
@@ -1097,6 +1098,26 @@ def run_job_sector_index(trigger_type: str = 'auto') -> bool:
     return ok
 
 
+def run_job_dart_disclosure(full: bool = False, trigger_type: str = 'auto') -> bool:
+    """DART 공시 수집(OpenDART 공시검색) 실행 + 실행이력 기록. full=True 는 오늘치 끝까지 다시 훑기 + 오래된 행 정리."""
+    start = datetime.now()
+    error_message = None
+    count = None
+    try:
+        result = collect_dart_disclosures(full=full)
+        count = result['inserted']
+        ok = True
+    except Exception as e:
+        ok = False
+        error_message = str(e)
+        logger.error(f"[DART] 공시 수집 실패: {e}")
+    _log_job_run('dart_disclosure_full' if full else 'dart_disclosure',
+                 'DART 공시 수집 (오늘치 다시 훑기)' if full else 'DART 공시 수집',
+                 'opendart /api/list.json', start, ok,
+                 count=count, error_message=error_message, trigger_type=trigger_type)
+    return ok
+
+
 def run_job_market_cap_morning_backup(trigger_type: str = 'auto') -> bool:
     """시가총액 순위(코스피+코스닥)만 수집하는 오전 백업 작업.
     Signal Score 계산/Slack 알림/시트 동기화는 하지 않는다 — 그건 15:40 정식 수집(
@@ -1218,6 +1239,10 @@ def run_stock_monitor():
     last_top_gainers_sync_date = None  # 상승률 순위 전용 동기화(18:20) 여부 (하루 1회)
     last_market_cap_morning_date = None  # 시가총액 수집 오전 백업(8:30) 여부 (하루 1회)
     last_evening_digest_date = None  # 19시 30분 주식 요약 알림 여부 (하루 1회)
+    last_dart_slot = None  # DART 공시 수집 10분 칸 (평일 8~20시)
+    last_dart_full_date = None  # DART 공시 오늘치 다시 훑기(19:40) 여부 (하루 1회)
+    if not Config.DART_API_KEY:
+        logger.warning("⚠️ DART_API_KEY 가 없어 DART 공시 수집은 건너뜁니다 (.env 에 넣고 재시작하면 시작)")
 
     while True:
         try:
@@ -1298,6 +1323,19 @@ def run_stock_monitor():
                 except Exception as e:
                     logger.error(f"⚠️ 19시 30분 주식 요약 알림 실패: {e}")
                 last_evening_digest_date = today_str
+
+            # 평일 8~20시 10분마다 — DART 공시 수집(새 공시만, 보통 API 1~2회). 밤·주말 공시는 다음 실행이
+            # 마지막 접수일부터 이어 받는다. 19:40 이후 하루 한 번은 오늘치를 끝까지 다시 훑어 빠진 걸 채운다.
+            if Config.DART_API_KEY and now.weekday() < 5 and 8 <= now.hour < 20:
+                if (now.hour, now.minute) >= (19, 40) and last_dart_full_date != today_str:
+                    run_job_dart_disclosure(full=True)
+                    last_dart_full_date = today_str  # 실패해도 다음 10분 칸 증분 수집이 이어 받는다
+                    last_dart_slot = f"{today_str}-{now.hour}-{now.minute // 10}"
+                else:
+                    slot = f"{today_str}-{now.hour}-{now.minute // 10}"
+                    if last_dart_slot != slot:
+                        run_job_dart_disclosure()
+                        last_dart_slot = slot
 
             # 장 운영 시간 외 대기
             if now.hour < 8 or now.hour >= 20:

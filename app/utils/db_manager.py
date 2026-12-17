@@ -5743,3 +5743,119 @@ def save_upbit_market_alerts(alerts: dict = None, error_message: str = None) -> 
     )
     conn.commit()
     conn.close()
+
+
+# ── DART 공시 — app/core/dart_disclosure.py
+# stock-bot 이 10분마다 OpenDART 공시검색으로 채우고, 대시보드(/disclosures)가 읽는다.
+# 접수번호(rcept_no, 14자리)가 공시마다 유일해서 PK 로 쓰고 INSERT OR IGNORE 로 중복을 거른다.
+# 업비트 거래지원 종료 테이블과 같은 이유로 조회/저장 함수마다 IF NOT EXISTS 를 건다.
+
+def _ensure_dart_disclosure_table(cursor) -> None:
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS dart_disclosure (
+            rcept_no TEXT PRIMARY KEY,
+            rcept_dt TEXT NOT NULL,
+            corp_code TEXT,
+            corp_name TEXT,
+            corp_cls TEXT,
+            stock_code TEXT,
+            report_nm TEXT,
+            flr_nm TEXT,
+            rm TEXT,
+            collected_at TEXT
+        )
+    ''')
+    cursor.execute('CREATE INDEX IF NOT EXISTS idx_dart_disclosure_dt ON dart_disclosure (rcept_dt)')
+    cursor.execute('CREATE INDEX IF NOT EXISTS idx_dart_disclosure_stock ON dart_disclosure (stock_code)')
+
+
+def save_dart_disclosures(rows: list, collected_at: str = None) -> int:
+    """새로 들어간 행 수를 돌려준다(이미 있던 접수번호는 건너뜀)."""
+    conn = sqlite3.connect(DB_PATH)
+    cursor = conn.cursor()
+    _ensure_dart_disclosure_table(cursor)
+    collected_at = collected_at or datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    before = conn.total_changes
+    cursor.executemany(
+        'INSERT OR IGNORE INTO dart_disclosure '
+        '(rcept_no, rcept_dt, corp_code, corp_name, corp_cls, stock_code, report_nm, flr_nm, rm, collected_at) '
+        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [(r['rcept_no'], r['rcept_dt'], r.get('corp_code'), r.get('corp_name'), r.get('corp_cls'),
+          r.get('stock_code'), r.get('report_nm'), r.get('flr_nm'), r.get('rm') or '', collected_at) for r in rows],
+    )
+    inserted = conn.total_changes - before
+    conn.commit()
+    conn.close()
+    return inserted
+
+
+def get_dart_latest_rcept_dt():
+    """저장된 가장 최근 접수일(YYYYMMDD). 비어 있으면 None."""
+    conn = sqlite3.connect(DB_PATH)
+    cursor = conn.cursor()
+    _ensure_dart_disclosure_table(cursor)
+    cursor.execute('SELECT MAX(rcept_dt) FROM dart_disclosure')
+    row = cursor.fetchone()
+    conn.close()
+    return row[0] if row else None
+
+
+def delete_old_dart_disclosures(cutoff_dt: str) -> int:
+    """접수일이 cutoff_dt(YYYYMMDD)보다 이전인 행을 지운다 — 수집 코드의 보관 기간 정리용."""
+    conn = sqlite3.connect(DB_PATH)
+    cursor = conn.cursor()
+    _ensure_dart_disclosure_table(cursor)
+    cursor.execute('DELETE FROM dart_disclosure WHERE rcept_dt < ?', (cutoff_dt,))
+    removed = cursor.rowcount
+    conn.commit()
+    conn.close()
+    return removed
+
+
+def _split_keywords(text) -> list:
+    if not text:
+        return []
+    return [k.strip() for k in str(text).replace('\n', ',').split(',') if k.strip()]
+
+
+def _escape_like(text: str) -> str:
+    return text.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
+
+
+def query_dart_disclosures(date_from: str = None, date_to: str = None, markets=None, company: str = None,
+                           keywords: str = None, exclude: str = None, limit: int = 300, offset: int = 0) -> dict:
+    """/disclosures 화면 조회. 날짜는 YYYYMMDD, markets 는 corp_cls 목록(Y/K/N/E).
+    keywords 는 쉼표로 여러 개 — 공시명에 하나라도 들어가면 통과(OR). exclude 는 하나라도 들어가면 제외.
+    company 는 회사명 일부 또는 종목코드. 반환 {'rows', 'total', 'last_collected_at'}."""
+    where, params = [], []
+    if date_from:
+        where.append('rcept_dt >= ?'); params.append(date_from)
+    if date_to:
+        where.append('rcept_dt <= ?'); params.append(date_to)
+    if markets:
+        where.append(f"corp_cls IN ({','.join('?' * len(markets))})"); params.extend(markets)
+    if company and company.strip():
+        c = company.strip()
+        where.append("(corp_name LIKE ? ESCAPE '\\' OR stock_code = ?)")
+        params.extend([f'%{_escape_like(c)}%', c])
+    inc = _split_keywords(keywords)
+    if inc:
+        where.append('(' + ' OR '.join(["report_nm LIKE ? ESCAPE '\\'"] * len(inc)) + ')')
+        params.extend(f'%{_escape_like(k)}%' for k in inc)
+    for k in _split_keywords(exclude):
+        where.append("report_nm NOT LIKE ? ESCAPE '\\'"); params.append(f'%{_escape_like(k)}%')
+    where_sql = ('WHERE ' + ' AND '.join(where)) if where else ''
+
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    cursor = conn.cursor()
+    _ensure_dart_disclosure_table(cursor)
+    cursor.execute(f'SELECT COUNT(*) FROM dart_disclosure {where_sql}', params)
+    total = cursor.fetchone()[0]
+    cursor.execute(f'SELECT * FROM dart_disclosure {where_sql} ORDER BY rcept_no DESC LIMIT ? OFFSET ?',
+                   params + [int(limit), int(offset)])
+    rows = [dict(r) for r in cursor.fetchall()]
+    cursor.execute('SELECT MAX(collected_at) FROM dart_disclosure')
+    last = cursor.fetchone()[0]
+    conn.close()
+    return {'rows': rows, 'total': total, 'last_collected_at': last}

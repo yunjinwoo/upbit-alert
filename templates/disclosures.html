@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>DART 공시</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <style>
+        body { background-color: #f4f7f6; font-family: 'Malgun Gothic', 'Apple SD Gothic Neo', sans-serif; }
+        .dashboard-container { margin-top: 30px; margin-bottom: 50px; }
+        .header-title { margin-bottom: 16px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
+        .table-container { background: white; padding: 20px; border-radius: 12px; box-shadow: 0 4px 15px rgba(0,0,0,0.05); margin-bottom: 20px; }
+        .table-scroll { overflow-x: auto; }
+        .disc-table { font-size: 0.85rem; }
+        .disc-table td { vertical-align: middle; }
+        .disc-table td.nowrap, .disc-table th { white-space: nowrap; }
+        .disc-table a { text-decoration: none; }
+        .disc-table a:hover { text-decoration: underline; }
+        .report-link { color: #1a1a2e; }
+        .ticker-link { color: #0049af; font-weight: bold; }
+        .mk { display: inline-block; border-radius: 4px; padding: 1px 6px; font-size: 0.72rem; color: #fff; }
+        .mk-Y { background: #0d6efd; } .mk-K { background: #20c997; } .mk-N { background: #6f42c1; } .mk-E { background: #adb5bd; }
+        .rm-tag { display: inline-block; background: #eef2f6; color: #475569; border-radius: 4px; padding: 0 5px; font-size: 0.72rem; margin-right: 2px; }
+        .chip { cursor: pointer; user-select: none; font-size: 0.78rem; }
+        .row-new { background: #fff8e1; }
+        .filter-label { font-size: 0.78rem; color: #64748b; margin-bottom: 2px; }
+        .main-navbar { background-color: #1a1a2e; }
+        .main-navbar .navbar-brand { color: #fff; font-weight: bold; }
+        .main-navbar .nav-link { color: rgba(255,255,255,0.75) !important; font-size: 0.82rem; }
+        .main-navbar .nav-link:hover, .main-navbar .nav-link.active { color: #fff !important; }
+        .main-navbar .nav-link.active { border-bottom: 2px solid #4da6ff; }
+    </style>
+</head>
+<body>
+{% include '_navbar.html' %}
+<div class="container-fluid dashboard-container" style="max-width: 1400px;">
+    <div class="header-title">
+        <div>
+            <h3 class="mb-1">📰 DART 공시</h3>
+            <div class="text-muted small">OpenDART 에서 평일 8~20시 10분마다 새 공시를 모아 둡니다. <span id="collectStatus"></span></div>
+        </div>
+        <div class="form-check form-switch small mb-0">
+            <input class="form-check-input" type="checkbox" id="autoRefresh">
+            <label class="form-check-label" for="autoRefresh">1분마다 새로고침</label>
+        </div>
+    </div>
+
+    <div class="table-container">
+        <div class="row g-2 align-items-end">
+            <div class="col-auto">
+                <div class="filter-label">기간</div>
+                <div class="d-flex gap-1 align-items-center">
+                    <input type="date" id="dateFrom" class="form-control form-control-sm" style="width: 9.5rem;">
+                    <span>~</span>
+                    <input type="date" id="dateTo" class="form-control form-control-sm" style="width: 9.5rem;">
+                    <div class="btn-group btn-group-sm ms-1">
+                        <button class="btn btn-outline-secondary" data-no-loading onclick="setRange(0)">오늘</button>
+                        <button class="btn btn-outline-secondary" data-no-loading onclick="setRange(2)">3일</button>
+                        <button class="btn btn-outline-secondary" data-no-loading onclick="setRange(6)">7일</button>
+                    </div>
+                </div>
+            </div>
+            <div class="col-auto">
+                <div class="filter-label">시장</div>
+                <div class="d-flex gap-2 small" id="marketBox">
+                    <label><input type="checkbox" value="Y" checked> 유가</label>
+                    <label><input type="checkbox" value="K" checked> 코스닥</label>
+                    <label><input type="checkbox" value="N"> 코넥스</label>
+                    <label title="비상장 회사(감사보고서·펀드 등)"><input type="checkbox" value="E"> 기타</label>
+                </div>
+            </div>
+            <div class="col-auto">
+                <div class="filter-label">회사명 / 종목코드</div>
+                <input type="text" id="company" class="form-control form-control-sm" style="width: 10rem;" placeholder="예: 삼성전자, 005930">
+            </div>
+            <div class="col">
+                <div class="filter-label">공시명에 포함 (쉼표로 여러 개, 하나라도 맞으면)</div>
+                <input type="text" id="keywords" class="form-control form-control-sm" placeholder="예: 유상증자, 공급계약">
+            </div>
+            <div class="col-auto">
+                <div class="filter-label">제외</div>
+                <input type="text" id="exclude" class="form-control form-control-sm" style="width: 12rem;" placeholder="예: 정정, 임원">
+            </div>
+            <div class="col-auto">
+                <button class="btn btn-sm btn-primary" onclick="loadList(true)">조회</button>
+            </div>
+        </div>
+        <div class="mt-2 d-flex flex-wrap gap-1 align-items-center">
+            <span class="filter-label me-1 mb-0">자주 보는 공시:</span>
+            <span id="chips"></span>
+            <span class="badge rounded-pill text-bg-light border chip" onclick="clearKeywords()">지우기</span>
+        </div>
+    </div>
+
+    <div class="table-container">
+        <div class="d-flex justify-content-between align-items-center mb-2">
+            <div class="small text-muted" id="summary">-</div>
+        </div>
+        <div class="table-scroll">
+            <table class="table table-sm table-hover disc-table mb-0">
+                <thead class="table-light"><tr><th>접수일</th><th>처음 본 시각</th><th>시장</th><th>회사</th><th>공시명</th><th>제출인</th><th>비고</th></tr></thead>
+                <tbody id="listBody"></tbody>
+            </table>
+        </div>
+        <div class="text-center mt-2"><button class="btn btn-sm btn-outline-secondary d-none" id="moreBtn" data-loading onclick="loadMore()">더 보기</button></div>
+    </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+<script>
+// 공시명 키워드 빠른 선택 — 누르면 "포함" 칸에 넣고/빼고 바로 조회
+const CHIPS = ['단일판매ㆍ공급계약', '유상증자', '무상증자', '전환사채', '신주인수권부사채', '자기주식',
+               '최대주주변경', '합병', '거래정지', '관리종목', '감사보고서', '잠정실적'];
+const PAGE_SIZE = 300;
+const STORE_KEY = 'disclosures.filters';
+let offset = 0;
+let seen = new Set();   // 이 화면에서 이미 본 접수번호 — 새로고침 때 새로 들어온 줄을 노랗게
+let firstLoad = true;
+let timer = null;
+
+function esc(v) { return String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function ymd(d) { return d.toISOString().slice(0, 10); }
+function localDate(daysAgo) { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); d.setDate(d.getDate() - daysAgo); return ymd(d); }
+function fmtDt(s) { return s && s.length === 8 ? `${s.slice(4, 6)}-${s.slice(6, 8)}` : esc(s); }
+function splitKw(text) { return text.split(',').map(s => s.trim()).filter(Boolean); }
+
+function setRange(daysBack) {
+    document.getElementById('dateFrom').value = localDate(daysBack);
+    document.getElementById('dateTo').value = localDate(0);
+    loadList(true);
+}
+function renderChips() {
+    const cur = splitKw(document.getElementById('keywords').value);
+    document.getElementById('chips').innerHTML = CHIPS.map(k =>
+        `<span class="badge rounded-pill chip ${cur.includes(k) ? 'text-bg-primary' : 'text-bg-light border'}" onclick="toggleChip('${esc(k)}')">${esc(k)}</span>`
+    ).join(' ');
+}
+function toggleChip(k) {
+    const el = document.getElementById('keywords');
+    const cur = splitKw(el.value);
+    el.value = (cur.includes(k) ? cur.filter(x => x !== k) : [...cur, k]).join(', ');
+    loadList(true);
+}
+function clearKeywords() { document.getElementById('keywords').value = ''; loadList(true); }
+
+function filters() {
+    return {
+        from: document.getElementById('dateFrom').value,
+        to: document.getElementById('dateTo').value,
+        market: [...document.querySelectorAll('#marketBox input:checked')].map(i => i.value).join(','),
+        company: document.getElementById('company').value.trim(),
+        keywords: document.getElementById('keywords').value.trim(),
+        exclude: document.getElementById('exclude').value.trim(),
+    };
+}
+function saveFilters(f) {
+    // 기간은 매번 오늘 기준으로 시작하도록 저장하지 않는다
+    const {from, to, ...rest} = f;
+    localStorage.setItem(STORE_KEY, JSON.stringify(rest));
+}
+function restoreFilters() {
+    let f = {};
+    try { f = JSON.parse(localStorage.getItem(STORE_KEY) || '{}'); } catch (e) {}
+    if (f.market !== undefined) {
+        const set = new Set(f.market.split(','));
+        document.querySelectorAll('#marketBox input').forEach(i => i.checked = set.has(i.value));
+    }
+    ['company', 'keywords', 'exclude'].forEach(k => { if (f[k]) document.getElementById(k).value = f[k]; });
+    document.getElementById('dateFrom').value = localDate(0);
+    document.getElementById('dateTo').value = localDate(0);
+}
+
+function rowHtml(r, isNew) {
+    const company = r.stock_code
+        ? `<a class="ticker-link" href="https://stock.naver.com/domestic/stock/${encodeURIComponent(r.stock_code)}/price" target="_blank" rel="noopener">${esc(r.corp_name)}</a> <span class="text-muted small">${esc(r.stock_code)}</span>`
+        : esc(r.corp_name);
+    const seenAt = r.collected_at ? esc(r.collected_at.slice(5, 16)) : '';
+    const rm = (r.rm_labels || []).map(t => `<span class="rm-tag" title="${esc(t.label)}">${esc(t.code)}</span>`).join('');
+    return `<tr class="${isNew ? 'row-new' : ''}">
+        <td class="nowrap">${fmtDt(r.rcept_dt)}</td>
+        <td class="nowrap text-muted">${seenAt}</td>
+        <td class="nowrap"><span class="mk mk-${esc(r.corp_cls)}">${esc(r.market)}</span></td>
+        <td class="nowrap">${company}</td>
+        <td><a class="report-link" href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.report_nm)}</a></td>
+        <td class="nowrap text-muted">${esc(r.flr_nm)}</td>
+        <td class="nowrap">${rm}</td>
+    </tr>`;
+}
+
+function renderStatus(d) {
+    const el = document.getElementById('collectStatus');
+    if (!d.api_key_configured) {
+        el.innerHTML = '<span class="badge bg-warning text-dark">DART_API_KEY 없음</span> 서버 .env 에 키를 넣고 stock-bot 을 재시작해야 수집됩니다.';
+        return;
+    }
+    const run = d.last_run;
+    if (!run) { el.innerHTML = '<span class="badge bg-secondary">수집 기록 없음</span>'; return; }
+    el.innerHTML = run.success
+        ? `마지막 수집 <b>${esc(run.start_time)}</b> (새 공시 ${esc(run.count ?? 0)}건)`
+        : `<span class="badge bg-danger">마지막 수집 실패</span> ${esc(run.start_time)} — ${esc(run.error_message || '')}`;
+}
+
+async function fetchPage(off) {
+    const f = filters();
+    saveFilters(f);
+    const qs = new URLSearchParams({...f, limit: PAGE_SIZE, offset: off});
+    const res = await fetch('api/disclosures?' + qs.toString());
+    return res.json();
+}
+
+async function loadList(reset) {
+    renderChips();
+    if (reset) { offset = 0; firstLoad = true; seen = new Set(); }
+    const d = await fetchPage(0);
+    const body = document.getElementById('listBody');
+    if (d.status !== 'success') {
+        body.innerHTML = `<tr><td colspan="7" class="text-center text-danger">불러오기 실패: ${esc(d.message)}</td></tr>`;
+        return;
+    }
+    renderStatus(d);
+    offset = d.count;
+    body.innerHTML = d.data.length
+        ? d.data.map(r => rowHtml(r, !firstLoad && !seen.has(r.rcept_no))).join('')
+        : `<tr><td colspan="7" class="text-center text-muted py-3">조건에 맞는 공시가 없습니다.</td></tr>`;
+    d.data.forEach(r => seen.add(r.rcept_no));
+    firstLoad = false;
+    updateSummary(d);
+}
+
+async function loadMore() {
+    const d = await fetchPage(offset);
+    if (d.status !== 'success') return;
+    offset += d.count;
+    document.getElementById('listBody').insertAdjacentHTML('beforeend', d.data.map(r => rowHtml(r, false)).join(''));
+    d.data.forEach(r => seen.add(r.rcept_no));
+    updateSummary(d);
+}
+
+function updateSummary(d) {
+    const range = d.from === d.to ? fmtDt(d.from) : `${fmtDt(d.from)} ~ ${fmtDt(d.to)}`;
+    document.getElementById('summary').textContent = `${range} · ${d.total.toLocaleString()}건 중 ${Math.min(offset, d.total).toLocaleString()}건 표시 (최신순)`;
+    document.getElementById('moreBtn').classList.toggle('d-none', offset >= d.total);
+}
+
+document.getElementById('autoRefresh').addEventListener('change', e => {
+    clearInterval(timer);
+    if (e.target.checked) timer = setInterval(() => loadList(false), 60000);
+});
+['company', 'keywords', 'exclude'].forEach(id => document.getElementById(id).addEventListener('keydown', e => { if (e.key === 'Enter') loadList(true); }));
+document.querySelectorAll('#marketBox input, #dateFrom, #dateTo').forEach(el => el.addEventListener('change', () => loadList(true)));
+
+restoreFilters();
+loadList(true);
+</script>
+</body>
+</html>
