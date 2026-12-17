@@ -68,7 +68,8 @@
             <h6>⏱ 수집 방식</h6>
             <p class="small">실시간 탭: DB 저장 없이 조회할 때마다 KIS API를 즉시 호출 (새로고침 시 최신값)<br>
             이력 탭: 평일 9:10/12:10/15:10/18:10 자동으로 전체시장 상승률순 스냅샷을 DB에 저장 (일 4회, 정시가 아닌 10분에 실행)<br>
-            구간 추이 탭: 저장된 스냅샷을 날짜 범위로 모아 종목별 등장 이력을 매트릭스로 확인 (하루 4번 중 그날 최고 순위 1건으로 집계)</p>
+            구간 추이 탭: 저장된 스냅샷을 날짜 범위로 모아 종목별 등장 이력을 매트릭스로 확인 (하루 4번 중 그날 최고 순위 1건으로 집계)<br>
+            전체 등락률: 구간에서 처음 순위에 오른 날의 전일 종가 → 최신 현재가 (처음 급등분 포함, 셀에 마우스를 올리면 기준일·기준가 표시)</p>
         </div>
         <div class="info-section">
             <h6>🔎 구간 추이의 관심도 표시</h6>
@@ -216,6 +217,13 @@
     let dataTable = null;
     let currentMode = 'live';
 
+    // 탭을 빨리 바꾸면 앞 탭(예: 실시간 KIS 조회)의 늦은 실패가 뒤 탭 결과 위에 '조회 중 오류 발생'을 덮어쓴다.
+    // 조회마다 번호를 매기고, 마지막 조회만 상태 배지와 표를 바꾸게 한다.
+    let loadSeq = 0;
+    function setTimer(seq, text) {
+        if (seq === loadSeq) document.getElementById('update-timer').textContent = text;
+    }
+
     function switchMode(mode) {
         currentMode = mode;
         document.getElementById('tabLive').classList.toggle('active', mode === 'live');
@@ -292,43 +300,47 @@
     }
 
     async function loadLive() {
+        const seq = ++loadSeq;
         const market = document.getElementById('selMarket').value;
         const sort = document.getElementById('selSort').value;
-        document.getElementById('update-timer').textContent = '조회 중...';
+        setTimer(seq, '조회 중...');
 
         try {
             const res = await fetch(`api/top-gainers?market=${market}&sort=${sort}`);
             const result = await res.json();
+            if (seq !== loadSeq) return;  // 그사이 다른 탭/조회가 시작됐으면 늦게 온 응답은 버린다
             if (result.status !== 'success') {
-                document.getElementById('update-timer').textContent = '조회 실패: ' + result.message;
+                setTimer(seq, '조회 실패: ' + result.message);
                 return;
             }
             renderRows(result.data || [], false);
-            document.getElementById('update-timer').textContent = `${result.count}건 · ${new Date().toLocaleTimeString()}`;
+            setTimer(seq, `${result.count}건 · ${new Date().toLocaleTimeString()}`);
         } catch (e) {
             console.error(e);
-            document.getElementById('update-timer').textContent = '조회 중 오류 발생';
+            setTimer(seq, '조회 중 오류 발생: ' + (e.message || e));
         }
     }
 
     async function loadHistory() {
+        const seq = ++loadSeq;
         const date = document.getElementById('histDate').value;
         const hour = document.getElementById('histHour').value;
         if (!date) { alert('날짜를 선택하세요.'); return; }
-        document.getElementById('update-timer').textContent = '조회 중...';
+        setTimer(seq, '조회 중...');
 
         try {
             const res = await fetch(`api/top-gainers/history?date=${date}&hour=${hour}`);
             const result = await res.json();
+            if (seq !== loadSeq) return;  // 그사이 다른 탭/조회가 시작됐으면 늦게 온 응답은 버린다
             if (result.status !== 'success') {
-                document.getElementById('update-timer').textContent = '조회 실패: ' + result.message;
+                setTimer(seq, '조회 실패: ' + result.message);
                 return;
             }
             renderRows(result.data || [], true);
-            document.getElementById('update-timer').textContent = `${date} ${hour}시 · ${result.count}건 · ${new Date().toLocaleTimeString()}`;
+            setTimer(seq, `${date} ${hour}시 · ${result.count}건 · ${new Date().toLocaleTimeString()}`);
         } catch (e) {
             console.error(e);
-            document.getElementById('update-timer').textContent = '조회 중 오류 발생';
+            setTimer(seq, '조회 중 오류 발생: ' + (e.message || e));
         }
     }
 
@@ -344,6 +356,22 @@
         if (rank <= 3) return 'bg-danger';
         if (rank <= 10) return 'bg-primary';
         return 'bg-secondary';
+    }
+
+    // 전체 등락률 = 최신 현재가 / 기준가 - 1.
+    // 스냅샷은 상승률 상위에 든 날만 저장되므로 '시작일 종가'는 대부분의 종목에 없다.
+    // 그래서 구간에서 처음 순위에 오른 날의 전일 종가(그날 가격 ÷ (1 + 그날 등락률))를 기준가로 쓴다 —
+    // 첫 급등분까지 포함한 "이 구간에서 얼마나 움직였나"가 된다. 한 번만 등장했으면 최신 등락률과 같다.
+    function calcRangeTotalRate(code, dates, byDate, latestPrice) {
+        if (!latestPrice) return null;
+        const firstDate = dates.find(d => byDate[d][code]);
+        if (!firstDate) return null;
+        const first = byDate[firstDate][code];
+        const p = parseFloat(first.price);
+        const r = parseFloat(first.change_rate);
+        if (!p || isNaN(r) || r <= -100) return null;
+        const basePrice = p / (1 + r / 100);
+        return { rate: (latestPrice / basePrice - 1) * 100, basePrice, baseDate: firstDate };
     }
 
     function renderRangeMatrix() {
@@ -380,6 +408,7 @@
             ${dates.map(d => `<th class="text-center">${d.slice(5)}</th>`).join('')}
             <th class="text-end">최신 현재가</th>
             <th class="text-end">최신 등락률</th>
+            <th class="text-end" title="구간에서 처음 순위에 오른 날의 전일 종가 → 최신 현재가">전체 등락률</th>
             <th class="text-end">등장횟수</th>
             <th class="text-end">👀HTS일수</th>
             <th class="text-end">⭐관심등록일수</th>
@@ -396,6 +425,11 @@
             const rateClass = rate > 0 ? 'up-rate' : (rate < 0 ? 'down-rate' : '');
             const rateSign = rate > 0 ? '+' : '';
             const displayName = latest.name || '(이름 없음)';
+            const total = calcRangeTotalRate(code, dates, byDate, priceNum);
+            const totalClass = total && total.rate > 0 ? 'up-rate' : (total && total.rate < 0 ? 'down-rate' : '');
+            const totalCell = total
+                ? `<td class="text-end" data-order="${total.rate}" title="${total.baseDate.slice(5)} 첫 등장 전일 종가 ${Math.round(total.basePrice).toLocaleString()}원 기준"><span class="${totalClass}">${total.rate > 0 ? '+' : ''}${total.rate.toFixed(2)}%</span></td>`
+                : `<td class="text-end" data-order="-99999">-</td>`;
 
             const dateCells = dates.map(d => {
                 const item = byDate[d][code];
@@ -418,6 +452,7 @@
                     ${dateCells}
                     <td class="text-end">${price}${price !== '-' ? '원' : ''}</td>
                     <td class="text-end">${rate !== null ? `<span class="${rateClass}">${rateSign}${rate}%</span>` : '-'}</td>
+                    ${totalCell}
                     <td class="text-end">${appearances}회</td>
                     <td class="text-end">${htsDays}일</td>
                     <td class="text-end">${interestDays}일</td>
@@ -432,24 +467,26 @@
     }
 
     async function loadRange() {
+        const seq = ++loadSeq;
         const dateFrom = document.getElementById('rangeFrom').value;
         const dateTo = document.getElementById('rangeTo').value;
         if (!dateFrom || !dateTo) { alert('시작일/종료일을 선택하세요.'); return; }
-        document.getElementById('update-timer').textContent = '조회 중...';
+        setTimer(seq, '조회 중...');
 
         try {
             const res = await fetch(`api/top-gainers/history/range?date_from=${dateFrom}&date_to=${dateTo}`);
             const result = await res.json();
+            if (seq !== loadSeq) return;  // 그사이 다른 탭/조회가 시작됐으면 늦게 온 응답은 버린다
             if (result.status !== 'success') {
-                document.getElementById('update-timer').textContent = '조회 실패: ' + result.message;
+                setTimer(seq, '조회 실패: ' + result.message);
                 return;
             }
             rangeRaw = result.data || [];
             renderRangeMatrix();
-            document.getElementById('update-timer').textContent = `구간: ${dateFrom} ~ ${dateTo} · 종목 ${new Set(rangeRaw.map(r => r.code)).size}개 · ${new Date().toLocaleTimeString()}`;
+            setTimer(seq, `구간: ${dateFrom} ~ ${dateTo} · 종목 ${new Set(rangeRaw.map(r => r.code)).size}개 · ${new Date().toLocaleTimeString()}`);
         } catch (e) {
             console.error(e);
-            document.getElementById('update-timer').textContent = '조회 중 오류 발생';
+            setTimer(seq, '조회 중 오류 발생: ' + (e.message || e));
         }
     }
 
@@ -483,13 +520,15 @@
     }
 
     async function loadMovers() {
+        const seq = ++loadSeq;
         const minRate = document.getElementById('moversMinRate').value || 20;
-        document.getElementById('update-timer').textContent = '조회 중... (시장·방향별 4번 조회라 몇 초 걸립니다)';
+        setTimer(seq, '조회 중... (시장·방향별 4번 조회라 몇 초 걸립니다)');
         try {
             const res = await fetch(`api/top-gainers/big-movers?min_rate=${encodeURIComponent(minRate)}`);
             const result = await res.json();
+            if (seq !== loadSeq) return;  // 그사이 다른 탭/조회가 시작됐으면 늦게 온 응답은 버린다
             if (result.status !== 'success') {
-                document.getElementById('update-timer').textContent = '조회 실패: ' + result.message;
+                setTimer(seq, '조회 실패: ' + result.message);
                 return;
             }
             const r = result.min_rate;
@@ -503,10 +542,10 @@
             if (result.truncated.down) notes.push('하락 쪽은 받아 온 순위 끝까지 기준을 넘어서 더 있을 수 있습니다.');
             (result.errors || []).forEach(e => notes.push('일부 조회 실패 — ' + e));
             document.getElementById('moversNotice').innerHTML = notes.map(n => `<div class="info-warn">${escapeHtml(n)}</div>`).join('');
-            document.getElementById('update-timer').textContent = `±${r}% · 상승 ${result.up.length} / 하락 ${result.down.length} · ${new Date().toLocaleTimeString()}`;
+            setTimer(seq, `±${r}% · 상승 ${result.up.length} / 하락 ${result.down.length} · ${new Date().toLocaleTimeString()}`);
         } catch (e) {
             console.error(e);
-            document.getElementById('update-timer').textContent = '조회 중 오류 발생';
+            setTimer(seq, '조회 중 오류 발생: ' + (e.message || e));
         }
     }
 
