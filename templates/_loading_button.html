@@ -1,0 +1,77 @@
+{# 조회 버튼 공통 로딩 표시 — _navbar.html 끝에서 include 되므로 모든 화면에 들어간다.
+   화면마다 버튼/함수를 고치지 않으려고, "버튼을 누른 직후 시작된 fetch" 를 그 버튼에 묶는다.
+   - 대상: 글자에 '조회'가 들어간 <button>, 또는 data-loading 속성이 있는 버튼. data-no-loading 이면 제외.
+   - 묶인 fetch 의 응답 본문까지 모두 받을 때까지 버튼을 비활성화하고 글자 앞에 작은 스피너를 붙인다.
+   - 로딩 중에 이어서 시작된 fetch(순차 await 로 부르는 두 번째 요청 등)도 같은 버튼에 묶인다.
+   - 버튼을 누르고 300ms 안에 fetch 가 없으면 아무것도 하지 않는다(화면 안에서만 바뀌는 버튼). #}
+<style>
+    .btn-loading-spinner {
+        display: inline-block; width: 0.8em; height: 0.8em; margin-right: 0.35em;
+        border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%;
+        vertical-align: -0.1em; animation: btn-loading-spin 0.7s linear infinite;
+    }
+    @keyframes btn-loading-spin { to { transform: rotate(360deg); } }
+</style>
+<script>
+(function () {
+    if (window.__loadingButtonInstalled || !window.fetch) return;
+    window.__loadingButtonInstalled = true;
+
+    let armed = null;      // 방금 눌린 조회 버튼(아직 fetch 전)
+    let armedAt = 0;
+    let busy = null;       // 지금 로딩 표시 중인 버튼
+    let pending = 0;
+
+    function isTarget(btn) {
+        if (!btn || btn.hasAttribute('data-no-loading')) return false;
+        return btn.hasAttribute('data-loading') || (btn.textContent || '').indexOf('조회') !== -1;
+    }
+
+    document.addEventListener('click', function (e) {
+        const btn = e.target.closest && e.target.closest('button');
+        if (!isTarget(btn) || btn.disabled) return;
+        armed = btn;
+        armedAt = Date.now();
+    }, true);
+
+    function start(btn) {
+        busy = btn;
+        btn.disabled = true;
+        btn.setAttribute('aria-busy', 'true');
+        const sp = document.createElement('span');
+        sp.className = 'btn-loading-spinner';
+        sp.setAttribute('aria-hidden', 'true');
+        btn.insertBefore(sp, btn.firstChild);
+    }
+
+    function finish() {
+        pending -= 1;
+        if (pending > 0 || !busy) return;
+        const btn = busy;
+        busy = null;
+        btn.disabled = false;
+        btn.removeAttribute('aria-busy');
+        btn.querySelectorAll('.btn-loading-spinner').forEach(function (s) { s.remove(); });
+    }
+
+    const origFetch = window.fetch;
+    window.fetch = function () {
+        const p = origFetch.apply(this, arguments);
+        let owner = null;
+        if (busy) {
+            owner = busy;
+        } else if (armed && Date.now() - armedAt < 300) {
+            owner = armed;
+            start(owner);
+        }
+        armed = null;
+        if (!owner) return p;
+        pending += 1;
+        // 응답 헤더만 오면 fetch 가 끝나므로, 본문까지 다 받은 뒤에 스피너를 뗀다(큰 표 응답 대비).
+        p.then(function (res) {
+            try { res.clone().arrayBuffer().then(finish, finish); } catch (e) { finish(); }
+        }, finish);
+        return p;
+    };
+})();
+</script>
