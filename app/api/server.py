@@ -106,7 +106,9 @@ from app.core.dart_disclosure import (
 from app.utils.db_manager import (
     query_dart_disclosures, search_dart_corps, get_dart_corp_codes_updated_at,
     get_dart_alert_rules, add_dart_alert_rule, set_dart_alert_rule_enabled, delete_dart_alert_rule,
+    get_dart_dividends, query_dart_dividends,
 )
+from app.core.dart_dividend import is_dividend_decision, format_dividend
 from app.config import Config
 import json
 import os
@@ -3250,6 +3252,14 @@ def _decorate_disclosure(r):
     r['rm_labels'] = [{'code': ch, 'label': RM_LABELS.get(ch, ch)} for ch in (r.get('rm') or '')]
     return r
 
+def _attach_dividends(rows):
+    """배당결정 공시에 읽어 둔 시가배당률 등을 붙인다(r['dividend'], 못 읽었으면 None)."""
+    found = get_dart_dividends([r['rcept_no'] for r in rows if is_dividend_decision(r.get('report_nm'))])
+    for r in rows:
+        d = found.get(r['rcept_no'])
+        r['dividend'] = {k: d.get(k) for k in ('dividend_type', 'dividend_kind', 'dps', 'yield_pct', 'record_date', 'pay_date')} if d else None
+    return rows
+
 @app.route('/api/disclosures', methods=['GET'])
 def disclosures_api():
     """저장된 DART 공시 조회 (DB 만 읽음, DART 호출 없음).
@@ -3268,6 +3278,7 @@ def disclosures_api():
         )
         for r in result['rows']:
             _decorate_disclosure(r)
+        _attach_dividends(result['rows'])
         runs = get_job_run_log(days=3, job_name='dart_disclosure', limit=1)
         last_run = runs[0] if runs else None
         return jsonify({
@@ -3309,12 +3320,30 @@ def disclosures_company_api():
             return jsonify({"status": "success", "mode": "ambiguous" if candidates else "none", "candidates": candidates})
         result = fetch_company_disclosures(corp['corp_code'], days=days)
         rows = filter_company_rows(result['rows'], request.args.get('keywords'), request.args.get('exclude'))
-        rows = [_decorate_disclosure(dict(r)) for r in rows]
+        rows = _attach_dividends([_decorate_disclosure(dict(r)) for r in rows])
         return jsonify({
             "status": "success", "mode": "company", "corp": corp, "days": days,
             "from": result['bgn_de'], "to": result['end_de'], "total_all": len(result['rows']),
             "count": len(rows), "data": rows, "truncated": result['truncated'], "cached": result['cached'],
         })
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+@app.route('/api/disclosures/dividends', methods=['GET'])
+def disclosures_dividends_api():
+    """읽어 둔 '현금ㆍ현물배당결정' 공시(시가배당률 높은 순). from/to(YYYY-MM-DD, 기본 최근 30일), min_yield(%), market"""
+    try:
+        today = _dt.now()
+        date_from = _yyyymmdd(request.args.get('from')) or (today - _timedelta(days=30)).strftime('%Y%m%d')
+        date_to = _yyyymmdd(request.args.get('to')) or today.strftime('%Y%m%d')
+        min_yield = request.args.get('min_yield')
+        min_yield = float(min_yield) if min_yield not in (None, '') else None
+        markets = [m for m in (request.args.get('market') or '').split(',') if m in CORP_CLS_LABELS]
+        rows = query_dart_dividends(date_from=date_from, date_to=date_to, min_yield=min_yield, markets=markets or None)
+        for r in rows:
+            _decorate_disclosure(r)
+            r['summary'] = format_dividend(r)
+        return jsonify({"status": "success", "from": date_from, "to": date_to, "count": len(rows), "data": rows})
     except Exception as e:
         return jsonify({"status": "error", "message": str(e)}), 500
 
@@ -3328,13 +3357,24 @@ def disclosures_alert_rules_api():
 
 @app.route('/api/disclosures/alert-rules', methods=['POST'])
 def disclosures_alert_rules_add_api():
-    """공시 알림 규칙 추가 — {stock: 종목코드/회사명(선택), keywords, exclude}. 종목이나 키워드 중 하나는 있어야 한다.
+    """공시 알림 규칙 추가 — {stock: 종목코드/회사명(선택), keywords, exclude, min_yield(시가배당률 하한 %, 선택)}.
+    종목·키워드·하한 중 하나는 있어야 한다.
     매매·설정과 무관한 알림 전용 테이블(dart_alert_rule)만 바꾼다."""
     try:
         body = request.get_json(silent=True) or {}
         stock_input = (body.get('stock') or '').strip()
         keywords = ', '.join(dart_split_keywords(body.get('keywords')))
         exclude = ', '.join(dart_split_keywords(body.get('exclude')))
+        min_yield = body.get('min_yield')
+        if min_yield in (None, ''):
+            min_yield = None
+        else:
+            try:
+                min_yield = float(min_yield)
+            except (TypeError, ValueError):
+                return jsonify({"status": "error", "message": "시가배당률 하한은 숫자로 넣어 주세요(예: 5)"}), 400
+            if not 0 <= min_yield < 100:
+                return jsonify({"status": "error", "message": "시가배당률 하한은 0~100 사이로 넣어 주세요"}), 400
         stock_code = corp_name = None
         if stock_input:
             corp, candidates = dart_resolve_company(stock_input)
@@ -3343,9 +3383,10 @@ def disclosures_alert_rules_add_api():
                     if candidates else f"'{stock_input}' 종목을 찾지 못했어요(종목코드 6자리로 넣어 보세요)"
                 return jsonify({"status": "error", "message": msg}), 400
             stock_code, corp_name = corp['stock_code'], corp['corp_name']
-        if not stock_code and not keywords:
-            return jsonify({"status": "error", "message": "종목이나 공시명 키워드 중 하나는 넣어야 해요"}), 400
-        rule_id = add_dart_alert_rule(stock_code=stock_code, corp_name=corp_name, keywords=keywords, exclude=exclude)
+        if not stock_code and not keywords and min_yield is None:
+            return jsonify({"status": "error", "message": "종목, 공시명 키워드, 시가배당률 하한 중 하나는 넣어야 해요"}), 400
+        rule_id = add_dart_alert_rule(stock_code=stock_code, corp_name=corp_name, keywords=keywords, exclude=exclude,
+                                      min_yield=min_yield)
         return jsonify({"status": "success", "id": rule_id})
     except Exception as e:
         return jsonify({"status": "error", "message": str(e)}), 500

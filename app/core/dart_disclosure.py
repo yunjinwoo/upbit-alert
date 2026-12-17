@@ -27,7 +27,9 @@ from app.utils.db_manager import (
     delete_old_dart_disclosures, get_dart_alert_rules, get_dart_corp_codes_updated_at, get_dart_latest_rcept_dt,
     record_dart_alert_matches, save_dart_corp_codes, save_dart_disclosures, search_dart_corps,
 )
+from app.utils.db_manager import get_dart_dividends
 from app.utils.slack import send_slack_msg
+from app.core.dart_dividend import format_dividend, is_dividend_decision, process_pending_dividends
 from app.utils.logger import get_logger
 
 logger = get_logger()
@@ -105,11 +107,14 @@ def normalize_item(item: dict) -> dict:
     }
 
 
-def collect_dart_disclosures(full: bool = False, now: datetime = None, fetch_page=None, notify=None) -> dict:
+def collect_dart_disclosures(full: bool = False, now: datetime = None, fetch_page=None, notify=None,
+                             dividend_fetch=None) -> dict:
     """새 공시를 받아 저장하고, 알림 규칙에 맞는 새 공시가 있으면 슬랙으로 보낸다.
     반환 {'inserted', 'fetched', 'pages', 'bgn_de', 'end_de', 'alerted'}.
     full=True 면 멈춤 규칙 없이 기간 끝까지 받고, 보관 기간이 지난 행을 지운다.
-    fetch_page/notify 는 테스트용 주입 지점(기본: OpenDART 호출 / send_slack_msg)."""
+    새 배당결정 공시는 본문을 읽어 시가배당률을 저장한다(알림에 같이 넣으려고 알림보다 먼저).
+    fetch_page/notify/dividend_fetch 는 테스트용 주입 지점(기본: OpenDART 호출 / send_slack_msg / DART 뷰어).
+    fetch_page 만 주입하고 dividend_fetch 를 안 주면 배당 본문은 읽지 않는다."""
     api_key = Config.DART_API_KEY
     if not api_key and fetch_page is None:
         raise DartApiError('DART_API_KEY 가 설정되지 않음 — 서버 .env 에 OpenDART 인증키를 넣어야 수집된다')
@@ -123,6 +128,7 @@ def collect_dart_disclosures(full: bool = False, now: datetime = None, fetch_pag
     else:
         bgn_de = min(latest, end_de)  # 마지막 접수일부터 — 주말·밤 사이 공시도 이어 받는다
 
+    fetch_page_injected = fetch_page is not None
     if fetch_page is None:
         session = requests.Session()
         fetch_page = lambda page_no: fetch_list_page(api_key, bgn_de, end_de, page_no, session=session)  # noqa: E731
@@ -157,6 +163,15 @@ def collect_dart_disclosures(full: bool = False, now: datetime = None, fetch_pag
     logger.info(f'[DART] 공시 수집 {bgn_de}~{end_de}: {pages}페이지 {fetched}건 중 새 공시 {inserted}건'
                 + (' (전체 다시 훑기)' if full else ''))
 
+    if not fetch_page_injected or dividend_fetch is not None:
+        try:
+            if dividend_fetch is not None:
+                process_pending_dividends(now=now, fetch=dividend_fetch, gap_sec=0)
+            else:
+                process_pending_dividends(now=now)
+        except Exception as e:
+            logger.error(f'[DART] 배당결정 본문 읽기 실패: {e}')
+
     # 처음 채우는 실행(테이블이 비어 있었음)은 며칠치가 한꺼번에 "새 공시"라 알림을 보내지 않는다
     alerted = 0
     if latest and new_rows:
@@ -178,11 +193,18 @@ def split_keywords(text) -> list:
 
 def rule_matches(rule: dict, row: dict) -> bool:
     """종목이 있으면 그 종목만, 키워드가 있으면 공시명에 하나라도 들어가야, 제외어가 하나라도 있으면 탈락.
-    종목도 키워드도 없는 규칙은 모든 공시에 걸리므로 맞지 않는 것으로 본다(저장할 때도 막는다)."""
+    시가배당률 하한(min_yield)이 있으면 배당결정 공시 중 읽은 시가배당률(row['dividend'])이 그 이상이어야 한다.
+    종목·키워드·하한이 다 없는 규칙은 모든 공시에 걸리므로 맞지 않는 것으로 본다(저장할 때도 막는다)."""
     stock = (rule.get('stock_code') or '').strip()
     keywords = split_keywords(rule.get('keywords'))
-    if not stock and not keywords:
+    min_yield = rule.get('min_yield')
+    if not stock and not keywords and min_yield is None:
         return False
+    if min_yield is not None:
+        dividend = row.get('dividend') or {}
+        if not is_dividend_decision(row.get('report_nm')) or dividend.get('yield_pct') is None \
+                or dividend['yield_pct'] < float(min_yield):
+            return False
     if stock and row.get('stock_code') != stock:
         return False
     title = row.get('report_nm') or ''
@@ -199,6 +221,8 @@ def rule_label(rule: dict) -> str:
         parts.append(f"{rule.get('corp_name') or ''}({rule['stock_code']})".strip())
     if rule.get('keywords'):
         parts.append('+'.join(split_keywords(rule['keywords'])))
+    if rule.get('min_yield') is not None:
+        parts.append(f"시가배당률≥{float(rule['min_yield']):g}%")
     return ' · '.join(parts) or '-'
 
 
@@ -216,8 +240,10 @@ def build_alert_message(matches: list) -> str:
     lines = [f'📰 [공시 알림] 새 공시 {len(matches)}건']
     for row, rules in matches[:ALERT_MAX_ITEMS]:
         market = CORP_CLS_LABELS.get(row.get('corp_cls'), '')
+        dividend = format_dividend(row.get('dividend'))
         lines.append(f"• {row.get('corp_name')}{f' ({market})' if market else ''} — {row.get('report_nm')}"
-                     f"  [규칙: {', '.join(rule_label(r) for r in rules)}]\n  {viewer_url(row['rcept_no'])}")
+                     + (f"\n  💰 {dividend}" if dividend else '')
+                     + f"  [규칙: {', '.join(rule_label(r) for r in rules)}]\n  {viewer_url(row['rcept_no'])}")
     if len(matches) > ALERT_MAX_ITEMS:
         lines.append(f'… 외 {len(matches) - ALERT_MAX_ITEMS}건은 /disclosures 화면에서 확인')
     return '\n'.join(lines)
@@ -228,6 +254,9 @@ def notify_alert_rules(new_rows: list, notify=None, now: datetime = None) -> int
     rules = get_dart_alert_rules(enabled_only=True)
     if not rules:
         return 0
+    # 배당결정은 읽어 둔 시가배당률을 붙인다(하한 조건 판정과 메시지에 씀)
+    dividends = get_dart_dividends([r['rcept_no'] for r in new_rows if is_dividend_decision(r.get('report_nm'))])
+    new_rows = [{**r, 'dividend': dividends.get(r['rcept_no'])} for r in new_rows]
     matches = match_alert_rules(new_rows, rules)
     if not matches:
         return 0
