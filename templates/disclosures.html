@@ -19,6 +19,7 @@
         .disc-table a:hover { text-decoration: underline; }
         .report-link { color: #1a1a2e; }
         .ticker-link { color: #0049af; font-weight: bold; }
+        .toss-link { color: #3182f6; font-weight: bold; }
         .mk { display: inline-block; border-radius: 4px; padding: 1px 6px; font-size: 0.72rem; color: #fff; }
         .mk-Y { background: #0d6efd; } .mk-K { background: #20c997; } .mk-N { background: #6f42c1; } .mk-E { background: #adb5bd; }
         .rm-tag { display: inline-block; background: #eef2f6; color: #475569; border-radius: 4px; padding: 0 5px; font-size: 0.72rem; margin-right: 2px; }
@@ -387,10 +388,13 @@ async function loadDividends() {
         </tr>`).join('')
         : '<tr><td colspan="8" class="text-center text-muted py-3">이 기간에 읽은 배당결정 공시가 없습니다. (수집을 시작한 뒤의 공시만 있어요)</td></tr>';
 }
+// 토스증권 종목 화면 — 토스는 종목코드 앞에 'A' 를 붙인다(toss_trade.html 의 tossStockUrl 과 같은 주소)
+function tossUrl(code) { return `https://www.tossinvest.com/stocks/A${encodeURIComponent(code)}/order`; }
+function tossLink(code) { return `<a class="toss-link small" href="${tossUrl(code)}" target="_blank" rel="noopener" title="토스증권">토스</a>`; }
 function rmTags(r) { return (r.rm_labels || []).map(t => `<span class="rm-tag" title="${esc(t.label)}">${esc(t.code)}</span>`).join(''); }
 function companyCell(r) {
     return r.stock_code
-        ? `<a class="ticker-link" href="#" onclick="openCompany('${esc(r.stock_code)}'); return false;" title="이 종목 공시만 보기">${esc(r.corp_name)}</a> <a class="text-muted small" href="https://stock.naver.com/domestic/stock/${encodeURIComponent(r.stock_code)}/price" target="_blank" rel="noopener" title="네이버 증권">${esc(r.stock_code)}</a>`
+        ? `<a class="ticker-link" href="#" onclick="openCompany('${esc(r.stock_code)}'); return false;" title="이 종목 공시만 보기">${esc(r.corp_name)}</a> <a class="text-muted small" href="https://stock.naver.com/domestic/stock/${encodeURIComponent(r.stock_code)}/price" target="_blank" rel="noopener" title="네이버 증권">${esc(r.stock_code)}</a> ${tossLink(r.stock_code)}`
         : esc(r.corp_name);
 }
 function rowHtml(r, isNew) {
@@ -441,7 +445,8 @@ async function loadCompany(f) {
     setCompanyMode(true);
     const c = d.corp;
     el('companyTitle').innerHTML = `🏢 ${esc(c.corp_name)} <span class="text-muted fw-normal">${esc(c.stock_code)}</span>
-        <a class="small fw-normal ms-1" href="https://stock.naver.com/domestic/stock/${encodeURIComponent(c.stock_code)}/price" target="_blank" rel="noopener">네이버</a>`;
+        <a class="small fw-normal ms-1" href="https://stock.naver.com/domestic/stock/${encodeURIComponent(c.stock_code)}/price" target="_blank" rel="noopener">네이버</a>
+        <a class="small fw-normal ms-1" href="${tossUrl(c.stock_code)}" target="_blank" rel="noopener">토스</a>`;
     const filtered = d.count !== d.total_all ? ` (조건에 맞는 ${d.count}건)` : '';
     el('companySummary').textContent = `${fmtDt(d.from)} ~ ${fmtDt(d.to)} · DART 에서 바로 조회 · ${d.total_all}건${filtered}`
         + (d.truncated ? ' · 1,000건까지만 받음' : '') + (d.cached ? ' · 10분 안에 받은 결과' : '');
