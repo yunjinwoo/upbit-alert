@@ -75,7 +75,7 @@ from app.core.stock_monitor import (
     fetch_fluctuation_ranking, fetch_fluctuation_ranking_combined, fetch_big_movers,
     run_job_hts_top_view, run_job_investor_trend, run_job_sector_index,
     run_job_market_cap_and_signal_score, run_job_market_cap_morning_backup, run_job_remote_sync, run_job_top_interest,
-    run_job_top_gainers, run_job_top_gainers_sync, run_job_dart_disclosure,
+    run_job_top_gainers, run_job_top_gainers_sync, run_job_dart_disclosure, run_job_stock_class,
     SECTOR_NAMES,
 )
 from app.core.upbit_market_analysis import run_coin_screening
@@ -98,6 +98,7 @@ from app.core.toss_auto_trader import (
 from app.core.brokers.toss_live_broker import TossLiveBroker
 from app.core.toss_account import get_account_holdings as get_toss_account_holdings
 from app.core.health import build_health
+from app.core.stock_class import attach_stock_class
 from app.core.dart_disclosure import (
     CORP_CLS_LABELS, RM_LABELS, COMPANY_DAYS_CHOICES, viewer_url as dart_viewer_url,
     resolve_company as dart_resolve_company, fetch_company_disclosures, filter_company_rows,
@@ -2869,6 +2870,7 @@ JOB_RUNNERS = {
     'top_interest': lambda: run_job_top_interest(trigger_type='manual'),
     'top_gainers_sync': lambda: run_job_top_gainers_sync(trigger_type='manual'),
     'dart_disclosure': lambda: run_job_dart_disclosure(trigger_type='manual'),
+    'stock_class': lambda: run_job_stock_class(trigger_type='manual'),
 }
 
 @app.route('/api/job-log', methods=['GET'])
@@ -3432,7 +3434,7 @@ def top_gainers_api():
     if 'error' in result:
         return jsonify({'status': 'error', 'message': result['error']}), 500
 
-    output = result['output']
+    output = attach_stock_class(result['output'], 'stck_shrn_iscd')
     return jsonify({
         'status': 'success', 'market': market, 'sort': sort,
         'count': len(output), 'data': output
@@ -3451,7 +3453,8 @@ def top_gainers_big_movers_api():
         return jsonify({'status': 'error', 'message': result['error']}), 500
     return jsonify({
         'status': 'success', 'min_rate': min_rate,
-        'up': result['up'], 'down': result['down'],
+        'up': attach_stock_class(result['up'], 'stck_shrn_iscd'),
+        'down': attach_stock_class(result['down'], 'stck_shrn_iscd'),
         'truncated': result['truncated'], 'errors': result['errors'],
     })
 
@@ -3470,7 +3473,7 @@ def top_gainers_history_api():
     date = request.args.get('date')
     hour = request.args.get('hour')
     hour = int(hour) if hour not in (None, '') else None
-    data = get_top_gainers_history(date=date, hour=hour)
+    data = attach_stock_class(get_top_gainers_history(date=date, hour=hour))
     return jsonify({'status': 'success', 'count': len(data), 'data': data})
 
 @app.route('/api/top-gainers/history/dates', methods=['GET'])
@@ -3487,7 +3490,7 @@ def top_gainers_history_range_api():
     date_to = request.args.get('date_to')
     if not date_from or not date_to:
         return jsonify({'status': 'error', 'message': 'date_from, date_to 파라미터가 필요합니다.'}), 400
-    data = get_top_gainers_range(date_from=date_from, date_to=date_to)
+    data = attach_stock_class(get_top_gainers_range(date_from=date_from, date_to=date_to))
     return jsonify({'status': 'success', 'count': len(data), 'data': data})
 
 @app.route('/api/history/git-log', methods=['GET'])
