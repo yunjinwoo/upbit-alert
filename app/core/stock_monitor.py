@@ -5,11 +5,12 @@ import time
 from datetime import datetime
 from dataclasses import asdict
 from app.config import Config
-from app.utils.db_manager import save_stock_alert_to_db, init_db, save_api_token, get_api_token, save_stock_raw_data, save_daily_market_cap, save_daily_investor_trend, save_stock_investor_daily, save_sector_index_daily, save_sector_stocks_daily, get_signal_score_batch, save_hts_top_view, save_job_run_log, get_market_cap_history, save_top_interest_daily, save_top_gainers_snapshot, get_recent_avg_volume
+from app.utils.db_manager import save_stock_alert_to_db, init_db, save_api_token, get_api_token, save_stock_raw_data, save_daily_market_cap, save_daily_investor_trend, save_stock_investor_daily, save_sector_index_daily, save_sector_stocks_daily, get_signal_score_batch, save_hts_top_view, save_job_run_log, get_market_cap_history, save_top_interest_daily, save_top_gainers_snapshot, get_recent_avg_volume, get_stock_class_updated_at
 from app.core.kis_models import RequestHeader, RequestQueryParam, MarketCapQueryParam, FluctuationRankingResponse, MarketCapRankingResponse, StockInvestorDailyItem
 from app.core.upbit_monitor import send_slack_msg
 from app.core.stock_digest import send_stock_digest
 from app.core.dart_disclosure import collect_dart_disclosures, refresh_corp_codes
+from app.core.stock_class import collect_stock_class
 from app.utils.google_sheets import save_signal_score_to_sheet, save_signal_score_readme, save_investor_ranking_to_sheet
 from app.utils.sync_client import push_all_tables_to_server, push_top_gainers_to_server
 from app.utils.logger import get_logger
@@ -593,10 +594,11 @@ def fetch_fluctuation_ranking_combined(rank_sort_cls_code="0", max_retries=2):
 
     seen = set()
     merged = []
-    for result in (kospi, kosdaq):
+    for label, result in (('코스피', kospi), ('코스닥', kosdaq)):
         if 'error' in result:
             continue
         for item in result['output']:
+            item['market'] = label
             code = item.get('stck_shrn_iscd')
             if code in seen:
                 continue
@@ -1123,6 +1125,23 @@ def run_job_dart_disclosure(full: bool = False, trigger_type: str = 'auto') -> b
     return ok
 
 
+def run_job_stock_class(trigger_type: str = 'auto') -> bool:
+    """종목별 시장·업종 표 갱신(토스 섹터 분류) 실행 + 실행이력 기록. 섹터마다 한 번씩 물어 1분 안팎 걸린다."""
+    start = datetime.now()
+    error_message = None
+    count = None
+    try:
+        count = collect_stock_class()
+        ok = True
+    except Exception as e:
+        ok = False
+        error_message = str(e)
+        logger.error(f"[종목 업종] 갱신 실패: {e}")
+    _log_job_run('stock_class', '종목 시장·업종 갱신', 'toss /api/v1/sectors', start, ok,
+                 count=count, error_message=error_message, trigger_type=trigger_type)
+    return ok
+
+
 def run_job_market_cap_morning_backup(trigger_type: str = 'auto') -> bool:
     """시가총액 순위(코스피+코스닥)만 수집하는 오전 백업 작업.
     Signal Score 계산/Slack 알림/시트 동기화는 하지 않는다 — 그건 15:40 정식 수집(
@@ -1246,6 +1265,7 @@ def run_stock_monitor():
     last_evening_digest_date = None  # 19시 30분 주식 요약 알림 여부 (하루 1회)
     last_dart_slot = None  # DART 공시 수집 10분 칸 (평일 8~20시)
     last_dart_full_date = None  # DART 공시 오늘치 다시 훑기(19:40) 여부 (하루 1회)
+    last_stock_class_slot = None  # 종목 시장·업종 갱신을 시도한 시간 칸 (실패하면 다음 시간에 재시도)
     if not Config.DART_API_KEY:
         logger.warning("⚠️ DART_API_KEY 가 없어 DART 공시 수집은 건너뜁니다 (.env 에 넣고 재시작하면 시작)")
 
@@ -1253,6 +1273,17 @@ def run_stock_monitor():
         try:
             now = datetime.now()
             today_str = now.strftime('%Y-%m-%d')
+
+            # 평일 8시 이후 첫 루프 — 종목 시장·업종 갱신 (하루 1회, 토스 키가 있을 때만). 배포로 재시작해도
+            # 오늘 받은 표가 있으면 건너뛴다. 표가 아예 없으면(첫 배포) 시각·요일과 상관없이 바로 받는다.
+            class_slot = f"{today_str}-{now.hour}"
+            if Config.TOSS_CLIENT_ID and last_stock_class_slot != class_slot:
+                class_updated = get_stock_class_updated_at()
+                if class_updated is None or (
+                        now.weekday() < 5 and 8 <= now.hour < 20 and not class_updated.startswith(today_str)):
+                    logger.info("⏰ [스케줄] 종목 시장·업종 갱신 시작")
+                    run_job_stock_class()
+                last_stock_class_slot = class_slot
 
             # 평일 8:30 — 시가총액 수집 오전 백업 (Signal Score/Slack 알림 없이 시가총액만, 하루 1회)
             # 15:40 정식 수집이 그날 실패하는 경우를 대비한 안전망 — 같은 date 키라 15:40 수집이

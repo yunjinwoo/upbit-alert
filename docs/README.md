@@ -63,6 +63,7 @@
 | [sector-index-psychology-index-fix.md](sector-index-psychology-index-fix.md) | ✅ 완료 (2026-07-15) | 업종 일자별지수 `net_buy` 필드 오라벨링 발견·수정 |
 | [slack-login.md](slack-login.md) | 📖 학습용 정리 | Slack 연동 로그인 (상시 비밀번호 방식) 동작 정리 |
 | [dart-disclosures.md](dart-disclosures.md) | ✅ 구현 완료 (2026-12-17) · 조회 전용 | DART 공시 — OpenDART 로 평일 10분마다 새 공시 수집, `/disclosures` 에서 거르기 · 종목 하나는 DART 바로 조회 · 종목/키워드 알림 규칙 → 슬랙 · 배당결정 공시에서 시가배당률 추출 |
+| [stock-class-tags.md](stock-class-tags.md) | ✅ 구현 (2026-12-23) · 조회 전용 | 상승률 순위 화면의 가격·등락률 필터, 종목명 옆 코스피/코스닥·업종 표시(토스증권 섹터 분류 하루 1회 수집) |
 | [health-check.md](health-check.md) | ✅ 구현 완료 (2026-11-17) · 조회 전용 | 서버 상태 점검 `/api/health` — 수집 테이블별 마지막 저장 시각·스케줄 실패·로그 오류를 한 번에(토큰 인증, 자동 점검용) |
 
 ---

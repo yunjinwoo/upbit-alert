@@ -312,6 +312,17 @@ def init_db():
         )
     ''')
 
+    # 국내주식 종목별 시장·업종 (하루 1회, app/core/stock_class.py) — sectors 는 업종명 JSON 배열.
+    # updated_at 은 업종까지 다 받은 시각(시장만 저장된 행은 NULL)
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS stock_class (
+            code TEXT PRIMARY KEY,
+            market TEXT,
+            sectors TEXT,
+            updated_at TEXT
+        )
+    ''')
+
     # 바로가기 링크 (날짜열 변환 페이지 — 데이터 복사해오는 원본 웹페이지 즐겨찾기용)
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS quick_links (
@@ -1604,6 +1615,45 @@ def save_top_gainers_snapshot(items: list, date: str, hour: int):
 
     conn.commit()
     conn.close()
+
+
+def save_stock_class(markets: dict, sectors: dict = None):
+    """종목별 시장({코드: '코스피'})과 업종({코드: [업종명]}) 저장.
+    sectors 를 안 주면 시장만 갱신하고 기존 업종·갱신 시각은 그대로 둔다(업종 조회 실패 대비).
+    상장폐지 종목도 지난 이력 화면에서 계속 보이도록 목록에 없는 행을 지우지 않는다."""
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        conn.executemany(
+            'INSERT INTO stock_class (code, market) VALUES (?, ?) '
+            'ON CONFLICT(code) DO UPDATE SET market = excluded.market', list(markets.items()))
+        if sectors is not None:
+            now = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+            conn.executemany(
+                'INSERT INTO stock_class (code, sectors, updated_at) VALUES (?, ?, ?) '
+                'ON CONFLICT(code) DO UPDATE SET sectors = excluded.sectors, updated_at = excluded.updated_at',
+                [(c, json.dumps(names, ensure_ascii=False), now) for c, names in sectors.items()])
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_stock_class_map() -> dict:
+    """{코드: {'market': '코스피'|'코스닥'|None, 'sectors': [업종명, ...]}}"""
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        rows = conn.execute('SELECT code, market, sectors FROM stock_class').fetchall()
+    finally:
+        conn.close()
+    return {c: {'market': m, 'sectors': json.loads(s) if s else []} for c, m, s in rows}
+
+
+def get_stock_class_updated_at():
+    """업종까지 마지막으로 다 받은 시각 문자열. 한 번도 없으면 None."""
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        return conn.execute('SELECT MAX(updated_at) FROM stock_class').fetchone()[0]
+    finally:
+        conn.close()
 
 
 def get_top_gainers_snapshot_dates(limit: int = 60):

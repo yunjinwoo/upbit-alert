@@ -17,6 +17,10 @@
         .ticker-link:hover { text-decoration: underline; }
         .rank-badge { font-size: 0.72rem; padding: 0.28em 0.5em; }
         .interest-icon { display: inline-block; margin-left: 3px; font-size: 0.75rem; cursor: help; }
+        .market-tag { font-size: 0.68rem; font-weight: 600; padding: 0.2em 0.45em; border-radius: 4px; margin-left: 2px; white-space: nowrap; }
+        .market-kospi { background: #e7f0ff; color: #0049af; }
+        .market-kosdaq { background: #e6f6ec; color: #14733a; }
+        .sector-tag { font-size: 0.72rem; color: #6c757d; margin-left: 3px; white-space: nowrap; }
         .table-scroll { overflow-x: auto; }
         #gainersTable { font-size: 0.8rem; }
         #gainersTable th, #gainersTable td { white-space: nowrap; padding-top: 0.4rem; padding-bottom: 0.4rem; }
@@ -27,7 +31,14 @@
         #gainersRangeTable th, #gainersRangeTable td { white-space: nowrap; padding-top: 0.4rem; padding-bottom: 0.4rem; }
         #gainersRangeTable td:nth-child(1) { white-space: normal; }
         #gainersRangeTable th:nth-child(1), #gainersRangeTable td:nth-child(1) { position: sticky; left: 0; background: #fff; z-index: 2; box-shadow: 2px 0 4px rgba(0,0,0,0.06); }
-        #gainersRangeTable thead th:nth-child(1) { background: #f8f9fa; z-index: 3; }
+        /* DataTables(scrollX)는 머리글을 id 없는 별도 표로 떼어 내므로 #gainersRangeTable 이 아니라 감싼 칸으로 잡는다 */
+        #gainersRangeContainer .dataTables_scrollHead th { font-size: 0.8rem; white-space: nowrap; }
+        #gainersRangeContainer .dataTables_scrollHead th:nth-child(1) { position: sticky; left: 0; background: #f8f9fa; z-index: 3; }
+        #gainersRangeContainer td.range-date { padding-left: 4px; padding-right: 4px; }
+        /* 본문 표에 숨은 머리글(폭 계산용)에도 같이 적용해야 머리글과 칸이 어긋나지 않는다 */
+        #gainersRangeContainer th.range-date { padding-left: 4px; padding-right: 18px; }
+        /* 구간 추이는 날짜가 많을수록 옆으로 길어져서 화면 폭을 다 쓴다(오른쪽은 '안내' 버튼 자리) */
+        .dashboard-container.wide { max-width: none; padding-left: 20px; padding-right: 56px; }
         .main-navbar { background-color: #1a1a2e; }
         .main-navbar .navbar-brand { color: #fff; font-weight: bold; }
         .main-navbar .nav-link { color: rgba(255,255,255,0.75) !important; font-size: 0.82rem; }
@@ -74,6 +85,14 @@
         <div class="info-section">
             <h6>🔎 구간 추이의 관심도 표시</h6>
             <p class="small">같은 날짜에 <b>👀 HTS조회상위20종목</b> 또는 <b>⭐ 관심종목등록 상위</b>에도 함께 포착된 종목은 순위 배지 옆에 아이콘이 붙습니다. 상승률만으로는 못 거르는 "실제로 관심이 몰린" 종목을 구분하는 용도이며, 오른쪽 요약 열(👀HTS일수/⭐관심등록일수)로 구간 전체 빈도도 볼 수 있습니다.</p>
+        </div>
+        <div class="info-section">
+            <h6>🔍 가격·등락률 필터</h6>
+            <p class="small">네 탭 모두에서 이미 받아 온 목록을 바로 거릅니다. 칸을 비우면 그쪽 제한은 없습니다. 구간 추이는 <b>최신 현재가·최신 등락률</b> 기준입니다. 순위 밖 종목까지 새로 찾아오지는 않습니다.</p>
+        </div>
+        <div class="info-section">
+            <h6>🏷 시장·업종 표시</h6>
+            <p class="small">종목명 옆 코스피/코스닥과 업종은 <b>토스증권 Open API 섹터 분류</b>를 평일 아침 한 번 받아 둔 값입니다. 업종이 여러 개면 앞의 2개만 보이고, 마우스를 올리면 전부 나옵니다. 우선주는 보통주의 업종을 따릅니다. ETF·신규 상장주는 비어 있을 수 있습니다.</p>
         </div>
         <div class="info-section">
             <h6>🚀 급등·급락 탭</h6>
@@ -156,6 +175,23 @@
         <button class="btn btn-warning btn-sm text-dark history-field" style="display:none" onclick="fetchNow()">즉시 수집</button>
     </div>
 
+    <!-- 네 탭 공통 — 이미 받아 온 목록을 화면에서 거른다(다시 조회하지 않음) -->
+    <div class="d-flex align-items-center gap-2 mb-3 flex-wrap small" id="valueFilter">
+        <span class="fw-bold">필터</span>
+        <span>가격</span>
+        <input type="number" id="fPriceMin" class="form-control form-control-sm" placeholder="최소" min="0" step="100" style="width:100px" aria-label="최소 가격">
+        <span>~</span>
+        <input type="number" id="fPriceMax" class="form-control form-control-sm" placeholder="최대" min="0" step="100" style="width:100px" aria-label="최대 가격">
+        <span>원</span>
+        <span class="ms-2">등락률</span>
+        <input type="number" id="fRateMin" class="form-control form-control-sm" placeholder="최소" step="0.5" style="width:80px" aria-label="최소 등락률">
+        <span>~</span>
+        <input type="number" id="fRateMax" class="form-control form-control-sm" placeholder="최대" step="0.5" style="width:80px" aria-label="최대 등락률">
+        <span>%</span>
+        <button class="btn btn-outline-secondary btn-sm" onclick="resetValueFilter()">초기화</button>
+        <span id="filterCount" class="text-primary fw-bold"></span>
+    </div>
+
     <div class="table-container" id="gainersTableContainer">
         <div id="emptyMsg" class="text-muted small" style="display:none">데이터가 없습니다.</div>
         <div class="table-scroll">
@@ -176,6 +212,7 @@
     </div>
 
     <div class="table-container" id="gainersRangeContainer" style="display:none">
+        <div id="rangeGapMsg" class="text-muted small mb-2"></div>
         <div id="rangeEmptyMsg" class="text-muted small" style="display:none">선택 구간에 데이터가 없습니다.</div>
         <div class="table-scroll">
             <table id="gainersRangeTable" class="table table-hover" style="width:100%">
@@ -192,7 +229,7 @@
                 <div class="table-container">
                     <h6 class="up-rate mb-2" id="moversUpTitle">📈 상승</h6>
                     <div class="table-scroll"><table class="table table-hover table-sm movers-table"><thead class="table-light"><tr>
-                        <th>#</th><th>종목명 (코드)</th><th>시장</th><th class="text-end">현재가</th><th class="text-end">등락률</th><th class="text-end">누적거래량</th>
+                        <th>#</th><th>종목명 (코드)</th><th class="text-end">현재가</th><th class="text-end">등락률</th><th class="text-end">누적거래량</th>
                     </tr></thead><tbody id="moversUpBody"></tbody></table></div>
                 </div>
             </div>
@@ -200,7 +237,7 @@
                 <div class="table-container">
                     <h6 class="down-rate mb-2" id="moversDownTitle">📉 하락</h6>
                     <div class="table-scroll"><table class="table table-hover table-sm movers-table"><thead class="table-light"><tr>
-                        <th>#</th><th>종목명 (코드)</th><th>시장</th><th class="text-end">현재가</th><th class="text-end">등락률</th><th class="text-end">누적거래량</th>
+                        <th>#</th><th>종목명 (코드)</th><th class="text-end">현재가</th><th class="text-end">등락률</th><th class="text-end">누적거래량</th>
                     </tr></thead><tbody id="moversDownBody"></tbody></table></div>
                 </div>
             </div>
@@ -226,6 +263,8 @@
 
     function switchMode(mode) {
         currentMode = mode;
+        rerenderCurrent = null;  // 새 탭 응답이 오기 전에 필터를 바꾸면 앞 탭 표를 다시 그리지 않게
+        document.getElementById('filterCount').textContent = '';
         document.getElementById('tabLive').classList.toggle('active', mode === 'live');
         document.getElementById('tabHistory').classList.toggle('active', mode === 'history');
         document.getElementById('tabRange').classList.toggle('active', mode === 'range');
@@ -234,6 +273,7 @@
         document.querySelectorAll('.history-field').forEach(el => el.style.display = mode === 'history' ? '' : 'none');
         document.querySelectorAll('.range-field').forEach(el => el.style.display = mode === 'range' ? '' : 'none');
         document.querySelectorAll('.movers-field').forEach(el => el.style.display = mode === 'movers' ? '' : 'none');
+        document.querySelector('.dashboard-container').classList.toggle('wide', mode === 'range');
         document.getElementById('gainersTableContainer').style.display = (mode === 'range' || mode === 'movers') ? 'none' : '';
         document.getElementById('moversContainer').style.display = mode === 'movers' ? '' : 'none';
         document.getElementById('gainersRangeContainer').style.display = mode === 'range' ? '' : 'none';
@@ -247,15 +287,58 @@
         else loadRange();
     }
 
+    // ── 가격·등락률 필터 (네 탭 공통) — 받아 온 원본을 기억해 두고, 값이 바뀌면 다시 조회하지 않고 다시 그린다 ──
+    let rerenderCurrent = null;
+    function readValueFilter() {
+        const num = id => {
+            const v = parseFloat(document.getElementById(id).value);
+            return isNaN(v) ? null : v;
+        };
+        return { pMin: num('fPriceMin'), pMax: num('fPriceMax'), rMin: num('fRateMin'), rMax: num('fRateMax') };
+    }
+    function passValueFilter(f, price, rate) {
+        const within = (v, min, max) => {
+            if (min === null && max === null) return true;
+            const n = parseFloat(v);
+            return !isNaN(n) && (min === null || n >= min) && (max === null || n <= max);
+        };
+        return within(price, f.pMin, f.pMax) && within(rate, f.rMin, f.rMax);
+    }
+    function showFilterCount(shown, total) {
+        const active = Object.values(readValueFilter()).some(v => v !== null);
+        document.getElementById('filterCount').textContent = active ? `${total}종목 중 ${shown}종목` : '';
+    }
+    function resetValueFilter() {
+        document.querySelectorAll('#valueFilter input').forEach(el => el.value = '');
+        if (rerenderCurrent) rerenderCurrent();
+    }
+    document.querySelectorAll('#valueFilter input').forEach(el =>
+        el.addEventListener('input', () => { if (rerenderCurrent) rerenderCurrent(); }));
+
+    // 종목명 옆 코스피/코스닥 + 업종 (서버가 붙여 준 market·sectors)
+    function classTags(row) {
+        const market = row.market || '';
+        const sectors = row.sectors || [];
+        const marketTag = market
+            ? `<span class="market-tag ${market === '코스닥' ? 'market-kosdaq' : 'market-kospi'}">${escapeHtml(market)}</span>` : '';
+        const more = sectors.length > 2 ? ` 외 ${sectors.length - 2}` : '';
+        const sectorTag = sectors.length
+            ? `<span class="sector-tag" title="${escapeHtml(sectors.join(', '))}">${escapeHtml(sectors.slice(0, 2).join(' · ') + more)}</span>` : '';
+        return marketTag + sectorTag;
+    }
+
     // 실시간(row.stck_prpr 등)과 이력 스냅샷(row.price 등) 필드명이 달라서 공통 형태로 정규화
     function normalizeRow(row, isHistory) {
         return isHistory
-            ? { rank: row.rank, code: row.code, name: row.name, price: row.price, vrss: row.prdy_vrss, rate: row.change_rate, vol: row.volume }
-            : { rank: row.data_rank, code: row.stck_shrn_iscd, name: row.hts_kor_isnm, price: row.stck_prpr, vrss: row.prdy_vrss, rate: row.prdy_ctrt, vol: row.acml_vol };
+            ? { rank: row.rank, code: row.code, name: row.name, price: row.price, vrss: row.prdy_vrss, rate: row.change_rate, vol: row.volume, market: row.market, sectors: row.sectors }
+            : { rank: row.data_rank, code: row.stck_shrn_iscd, name: row.hts_kor_isnm, price: row.stck_prpr, vrss: row.prdy_vrss, rate: row.prdy_ctrt, vol: row.acml_vol, market: row.market, sectors: row.sectors };
     }
 
     function renderRows(rawRows, isHistory) {
-        const rows = rawRows.map(r => normalizeRow(r, isHistory));
+        rerenderCurrent = () => renderRows(rawRows, isHistory);
+        const f = readValueFilter();
+        const rows = rawRows.map(r => normalizeRow(r, isHistory)).filter(r => passValueFilter(f, r.price, r.rate));
+        showFilterCount(rows.length, rawRows.length);
         if (dataTable) { dataTable.destroy(); dataTable = null; }
 
         const emptyMsg = document.getElementById('emptyMsg');
@@ -283,7 +366,7 @@
                     <td>
                         <a href="https://stock.naver.com/domestic/stock/${code}/price" target="_blank" class="ticker-link">
                             ${name} <small class="text-muted">(${code})</small>
-                        </a>
+                        </a>${classTags(row)}
                         <button class="memo-icon-btn" onclick='openStockMemo(${JSON.stringify(code)}, ${JSON.stringify(name)})' title="메모">📝</button><a class="memo-icon-btn" href="disclosures?company=${encodeURIComponent(code)}" target="_blank" title="공시 보기" style="text-decoration:none">📰</a>
                     </td>
                     <td class="text-end">${price}원</td>
@@ -375,6 +458,7 @@
     }
 
     function renderRangeMatrix() {
+        rerenderCurrent = renderRangeMatrix;
         if (rangeTable) { rangeTable.destroy(); rangeTable = null; }
 
         const byDate = {};
@@ -385,6 +469,7 @@
         const dates = Object.keys(byDate).sort();
 
         if (!dates.length) {
+            showFilterCount(0, 0);
             document.getElementById('rangeEmptyMsg').style.display = '';
             document.getElementById('rangeTableHead').innerHTML = '';
             document.getElementById('rangeTableBody').innerHTML = '';
@@ -397,7 +482,12 @@
         [...rangeRaw].sort((a, b) => b.date.localeCompare(a.date)).forEach(item => {
             if (!(item.code in latestSeenMap)) latestSeenMap[item.code] = item;
         });
-        const codes = Object.keys(latestSeenMap).sort((a, b) => {
+        // 가격·등락률 필터는 최신 등장일의 값으로 거른다(날짜 칸은 그대로 둔다)
+        const f = readValueFilter();
+        const allCodes = Object.keys(latestSeenMap);
+        const codes = allCodes.filter(c => passValueFilter(f, latestSeenMap[c].price, latestSeenMap[c].change_rate));
+        showFilterCount(codes.length, allCodes.length);
+        codes.sort((a, b) => {
             const aBest = Math.min(...dates.map(d => (byDate[d][a] ? byDate[d][a].rank : 999)));
             const bBest = Math.min(...dates.map(d => (byDate[d][b] ? byDate[d][b].rank : 999)));
             return aBest - bBest;
@@ -405,7 +495,7 @@
 
         document.getElementById('rangeTableHead').innerHTML = `
             <th>종목명 (코드)</th>
-            ${dates.map(d => `<th class="text-center">${d.slice(5)}</th>`).join('')}
+            ${dates.map(d => `<th class="text-center range-date">${d.slice(5)}</th>`).join('')}
             <th class="text-end">최신 현재가</th>
             <th class="text-end">최신 등락률</th>
             <th class="text-end" title="구간에서 처음 순위에 오른 날의 전일 종가 → 최신 현재가">전체 등락률</th>
@@ -434,11 +524,11 @@
             const dateCells = dates.map(d => {
                 const item = byDate[d][code];
                 const order = item ? item.rank : 999;
-                if (!item) return `<td class="text-center" data-order="${order}"><span class="text-muted">-</span></td>`;
+                if (!item) return `<td class="text-center range-date" data-order="${order}"><span class="text-muted">-</span></td>`;
                 const rankBadge = `<span class="badge rank-badge ${rangeRankBadgeClass(item.rank)}">${item.rank}위</span>`;
                 const htsIcon = item.hts ? `<span class="interest-icon" title="HTS조회상위20종목에도 등장">👀</span>` : '';
                 const interestIcon = item.top_interest ? `<span class="interest-icon" title="관심종목등록 상위에도 등장">⭐</span>` : '';
-                return `<td class="text-center" data-order="${order}">${rankBadge}${htsIcon}${interestIcon}</td>`;
+                return `<td class="text-center range-date" data-order="${order}">${rankBadge}${htsIcon}${interestIcon}</td>`;
             }).join('');
 
             return `
@@ -446,7 +536,7 @@
                     <td>
                         <a href="https://stock.naver.com/domestic/stock/${code}/price" target="_blank" class="ticker-link">
                             ${displayName} <small class="text-muted">(${code})</small>
-                        </a>
+                        </a>${classTags(latest)}
                         <button class="memo-icon-btn" onclick='openStockMemo(${JSON.stringify(code)}, ${JSON.stringify(latest.name || "")})' title="메모">📝</button><a class="memo-icon-btn" href="disclosures?company=${encodeURIComponent(code)}" target="_blank" title="공시 보기" style="text-decoration:none">📰</a>
                     </td>
                     ${dateCells}
@@ -466,6 +556,20 @@
         filterRangeByName();
     }
 
+    // 고른 구간의 평일 중 저장된 순위가 없는 날 — 표에서 날짜가 빠진 게 화면 문제가 아니라 기록이 없어서임을 알린다
+    function showRangeGaps(dateFrom, dateTo) {
+        const have = new Set(rangeRaw.map(r => r.date));
+        const missing = [];
+        for (let t = Date.parse(dateFrom); t <= Date.parse(dateTo); t += 86400000) {
+            const d = new Date(t);  // 날짜만 있는 문자열은 UTC 자정으로 읽히므로 요일도 UTC 로 본다
+            const day = d.toISOString().slice(0, 10);
+            if (d.getUTCDay() % 6 !== 0 && !have.has(day)) missing.push(day.slice(5));
+        }
+        const more = missing.length > 15 ? ` 외 ${missing.length - 15}일` : '';
+        document.getElementById('rangeGapMsg').textContent = missing.length
+            ? `저장된 순위가 없는 평일: ${missing.slice(0, 15).join(', ')}${more} (휴장일이거나 수집되지 않은 날)` : '';
+    }
+
     async function loadRange() {
         const seq = ++loadSeq;
         const dateFrom = document.getElementById('rangeFrom').value;
@@ -483,6 +587,7 @@
             }
             rangeRaw = result.data || [];
             renderRangeMatrix();
+            showRangeGaps(dateFrom, dateTo);
             setTimer(seq, `구간: ${dateFrom} ~ ${dateTo} · 종목 ${new Set(rangeRaw.map(r => r.code)).size}개 · ${new Date().toLocaleTimeString()}`);
         } catch (e) {
             console.error(e);
@@ -496,7 +601,7 @@
     }
 
     function renderMoverRows(rows) {
-        if (!rows.length) return '<tr><td colspan="6" class="text-muted text-center">해당 종목 없음</td></tr>';
+        if (!rows.length) return '<tr><td colspan="5" class="text-muted text-center">해당 종목 없음</td></tr>';
         return rows.map(r => {
             const rate = parseFloat(r.prdy_ctrt || 0);
             const rateClass = rate > 0 ? 'up-rate' : (rate < 0 ? 'down-rate' : '');
@@ -508,15 +613,27 @@
                 <tr>
                     <td>${r.data_rank}</td>
                     <td>
-                        <a href="https://stock.naver.com/domestic/stock/${code}/price" target="_blank" class="ticker-link">${name} <small class="text-muted">(${code})</small></a>
+                        <a href="https://stock.naver.com/domestic/stock/${code}/price" target="_blank" class="ticker-link">${name} <small class="text-muted">(${code})</small></a>${classTags(r)}
                         <button class="memo-icon-btn" onclick='openStockMemo(${JSON.stringify(r.stck_shrn_iscd || "")}, ${JSON.stringify(r.hts_kor_isnm || "")})' title="메모">📝</button><a class="memo-icon-btn" href="disclosures?company=${encodeURIComponent(code)}" target="_blank" title="공시 보기" style="text-decoration:none">📰</a>
                     </td>
-                    <td>${escapeHtml(r.market || '')}</td>
                     <td class="text-end">${price}</td>
                     <td class="text-end"><span class="${rateClass}">${rate > 0 ? '+' : ''}${rate}%</span></td>
                     <td class="text-end">${vol}</td>
                 </tr>`;
         }).join('');
+    }
+
+    function renderMovers(result) {
+        rerenderCurrent = () => renderMovers(result);
+        const f = readValueFilter();
+        const pick = rows => rows.filter(r => passValueFilter(f, r.stck_prpr, r.prdy_ctrt));
+        const up = pick(result.up), down = pick(result.down);
+        showFilterCount(up.length + down.length, result.up.length + result.down.length);
+        const r = result.min_rate;
+        document.getElementById('moversUpTitle').textContent = `📈 +${r}% 이상 상승 · ${up.length}종목`;
+        document.getElementById('moversDownTitle').textContent = `📉 -${r}% 이상 하락 · ${down.length}종목`;
+        document.getElementById('moversUpBody').innerHTML = renderMoverRows(up);
+        document.getElementById('moversDownBody').innerHTML = renderMoverRows(down);
     }
 
     async function loadMovers() {
@@ -532,10 +649,7 @@
                 return;
             }
             const r = result.min_rate;
-            document.getElementById('moversUpTitle').textContent = `📈 +${r}% 이상 상승 · ${result.up.length}종목`;
-            document.getElementById('moversDownTitle').textContent = `📉 -${r}% 이상 하락 · ${result.down.length}종목`;
-            document.getElementById('moversUpBody').innerHTML = renderMoverRows(result.up);
-            document.getElementById('moversDownBody').innerHTML = renderMoverRows(result.down);
+            renderMovers(result);
 
             const notes = [];
             if (result.truncated.up) notes.push('상승 쪽은 받아 온 순위 끝까지 기준을 넘어서 더 있을 수 있습니다.');

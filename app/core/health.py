@@ -27,6 +27,8 @@ FRESHNESS_RULES = [
      'column': 'date', 'schedule': 'kr_weekday', 'due': (9, 40), 'process': 'stock-bot'},
     {'key': 'top_gainers', 'label': '상승률 순위(평일 9/12/15/18시 10분)', 'table': 'stock_top_gainers_hourly',
      'column': 'date', 'schedule': 'kr_weekday', 'due': (9, 40), 'process': 'stock-bot'},
+    {'key': 'stock_class', 'label': '종목 시장·업종(평일 8시)', 'table': 'stock_class',
+     'column': 'updated_at', 'schedule': 'kr_weekday', 'due': (8, 40), 'process': 'stock-bot'},
     {'key': 'market_cap', 'label': '시가총액(평일 15:40)', 'table': 'stock_market_cap_daily',
      'column': 'date', 'schedule': 'kr_weekday', 'due': (16, 10), 'process': 'stock-bot'},
     {'key': 'signal_score', 'label': 'Signal Score(평일 15:40)', 'table': 'signal_score_daily',
